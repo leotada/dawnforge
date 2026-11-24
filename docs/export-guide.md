@@ -294,9 +294,10 @@ dub run --config=export -- --target=<id> [options]
    ```
    Opening `index.html` through `file://` does not work; WebGPU needs `localhost` or HTTPS.
 7. **Open the game.** On Linux, Chromium browsers may need flags. The separate profile matters: a browser that is
-   already running ignores them.
+   already running ignores them. If WebGPU is missing, add `--enable-features=Vulkan --ozone-platform=x11`
+   (Chromium's Vulkan feature is not compatible with native Wayland).
    ```bash
-   brave-browser --user-data-dir=/tmp/brave-webgpu --enable-unsafe-webgpu --enable-features=Vulkan \
+   brave-browser --user-data-dir=/tmp/brave-webgpu --enable-unsafe-webgpu \
        --ignore-gpu-blocklist http://localhost:8080
    ```
 8. **Check** with the developer console (`F12`) open:
@@ -308,8 +309,8 @@ dub run --config=export -- --target=<id> [options]
    | Resize the window | Scene follows; console shows `Window resized to WxH` |
    | `Esc` | Game ends; console shows `Player: exited cleanly.` Reload to restart |
 
-   Fullscreen, mouse and audio still need a manual check. Engine `[INFO ]` lines appear at console error level, and
-   Chromium may warn that the canvas format is not the preferred one (an extra copy per frame); both are harmless.
+   Fullscreen, mouse and audio still need a manual check. Engine `[INFO ]` lines go to `console.log`; warnings and
+   errors go to `console.error`. The swapchain uses the browser's preferred canvas format.
 
 | Symptom | What to try |
 |:---|:---|
