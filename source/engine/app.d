@@ -49,6 +49,11 @@ struct App {
 
         App app;
         app.window   = Window.create(toStringz(title), width, height);
+        version (WebAssembly) {
+            // The page's CSS decides the canvas size, not the requested one.
+            width = app.window.width();
+            height = app.window.height();
+        }
         GpuContext.create(
             app.gpu,
             app.window.nativeSurface(),

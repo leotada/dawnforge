@@ -57,6 +57,7 @@ struct Window {
         if (opts.resizable)        flags |= SDL_WINDOW_RESIZABLE;
         if (opts.highPixelDensity) flags |= SDL_WINDOW_HIGH_PIXEL_DENSITY;
         if (opts.hidden)           flags |= SDL_WINDOW_HIDDEN;
+        version (WebAssembly)      flags |= SDL_WINDOW_RESIZABLE; // follow the page layout
 
         auto win = SDL_CreateWindow(title, width, height, flags);
         if (win is null) {
