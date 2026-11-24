@@ -210,13 +210,15 @@ dub run --config=export -- --target=<id> [options]
 
 - **Value:** `--target=web-wasm32` (aliases: `web`, `wasm`, `wasm32`)
 - **LLVM Triple:** `wasm32-unknown-emscripten`
-- **Status:** the exporter, the 32-bit frontend check and the host tests pass. Compiling and linking with a real LDC + Emscripten, and running in a browser, have not been verified yet.
+- **Status:** verified with LDC 1.43 and Emscripten 7.0.1: the built-in player exports (debug and `--release --archive`) and runs `arena_01` in headless Brave (Chromium 158, AMD Vulkan) with no WebGPU errors, including resize and clean exit. Not yet verified: Firefox, audio, `--project` and protected paks in a browser.
+- **Shaders:** browsers reject `textureSample` under non-uniform control flow, which wgpu-native accepts. `createShaderModule` prepends `diagnostic(off, derivative_uniformity);` on web.
+- **Canvas size:** the page's CSS decides it; the size passed to `App.create` is ignored and page resizes reach the game as window resizes.
 - **Toolchain:**
   1. LDC 1.43 or newer, with the matching `ldc2-<version>-addon-emscripten.tar.xz` unpacked into the LDC directory (provides druntime and Phobos).
   2. Emscripten SDK with `emcc` in `PATH`. It must be recent enough for `--use-port=emdawnwebgpu` and stable `-sJSPI`.
   3. `./tools/build_sdl3_deps.sh web-wasm32`, which builds SDL3, SDL3_image, SDL3_ttf, FreeType, Box3D, `recast_shim` and `stb_vorbis` into `libs/web-wasm32/`.
 - **Browsers:** WebGPU plus JavaScript Promise Integration: Chrome/Edge 137+, Firefox 153+. The shell page explains what is missing on others.
-- **Build command (`ExportPipeline.buildWebCompileArgs`):** one `ldc2 -mtriple=wasm32-unknown-emscripten -i ...` call that compiles and links through `emcc`. `-Xcc=` passes flags to `emcc`; `--link-flag=<flag>` (repeatable) adds your own. Do not pass `-d-version=WebAssembly`: it is predefined by the triple and reserved.
+- **Build commands:** `buildWebCompileArgs` runs `ldc2 -mtriple=wasm32-unknown-emscripten -c -singleobj -i ...`; `buildWebLinkArgs` then lets `ldc2` link through `emcc`, with `-Xcc=` flags (they must not reach the compile step, where LDC forwards them to the C preprocessor). `--link-flag=<flag>` (repeatable) adds your own. Do not pass `-d-version=WebAssembly`: it is predefined by the triple and reserved.
 - **Export:**
   ```bash
   # Built-in player
