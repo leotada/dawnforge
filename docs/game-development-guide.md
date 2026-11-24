@@ -777,4 +777,14 @@ For standalone asset packing outside `export`, use `dub build --config=pak --com
 | `macos-universal` | `macos`, `darwin` | `arm64` + `x86_64` | Universal `.app` (`lipo` + `codesign`) + `.zip` |
 | `web-wasm32` | `web`, `wasm`, `wasm32` | `wasm32-unknown-emscripten` | `<name>.html` + `.js` + `.wasm` + `.data` + `.zip` |
 
+Web quick start (needs LDC 1.43+ with the Emscripten addon, plus an activated emsdk):
+
+```bash
+./tools/build_sdl3_deps.sh web-wasm32
+dub run --config=export --compiler=dmd -- --target=web --release --archive
+python3 -m http.server 8080 --directory build/web-wasm32   # open http://localhost:8080
+```
+
+Setup, browser flags, test checklist and troubleshooting: [export-guide.md](export-guide.md) section 4.7.
+
 Deep dive: [export-guide.md](export-guide.md) (per-target flags, `BuildExportOptions`, `engine.assets.pak` `GEPK` format, external project export, WebGPU shell, and media format matrix).

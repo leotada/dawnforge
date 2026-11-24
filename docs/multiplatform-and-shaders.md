@@ -60,6 +60,9 @@ When calling `window.nativeSurface()`, the engine detects the active platform vi
    - Under `version (WebAssembly)`, `Window.nativeSurface()` returns `NativeSurfaceBackend.webCanvas` with selector `"#canvas"`.
    - `GpuContext.create` chains `WGPUSurfaceSourceCanvasHTMLSelector` (`WGPUSType.surfaceSourceCanvasHTMLSelector = 0x0004_0000`) and polls adapter/device callbacks via `wgpuInstanceProcessEvents` + `emscripten_sleep(1)`.
    - `App.pollEvents` suspends through JSPI until the next animation frame (so `App.run` keeps its normal loop), and Linux-only `inotify`/POSIX `dlfcn`/`std.process`/`steadygc` symbols are guarded out cleanly in `engine.hotreload` and `engine.core.gc`.
+   - The page's CSS sets the canvas size: `App.create` reads it back from the window, which is always resizable on web.
+   - `createShaderModule` prepends `diagnostic(off, derivative_uniformity);` to every WGSL module on web, because browsers reject implicit-derivative sampling under non-uniform control flow and wgpu-native does not. Line numbers in browser shader errors are therefore one higher than in the source.
+   - Setup, testing and troubleshooting: [export-guide.md](export-guide.md) 4.7.
 
 ### 1.2 Dynamic Swapchain Negotiation
 
