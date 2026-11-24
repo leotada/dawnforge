@@ -217,6 +217,10 @@ struct GpuContext {
             } else if (caps.formatCount > 0) {
                 chosenFormat = caps.formats[0];
             }
+            version (WebAssembly) {
+                // The browser lists its preferred canvas format first; others cost a copy per frame.
+                if (caps.formatCount > 0) chosenFormat = caps.formats[0];
+            }
 
             bool presentSupported = false;
             foreach (i; 0 .. caps.presentModeCount) {
