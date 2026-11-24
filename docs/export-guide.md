@@ -257,13 +257,14 @@ dub run --config=export -- --target=<id> [options]
    tar tf ldc2-1.43.0-addon-emscripten.tar.xz | head   # look at the layout first
    tar xf ldc2-1.43.0-addon-emscripten.tar.xz -C ldc2-1.43.0-linux-x86_64
    ```
-   The addon's files must end up inside the compiler's own `lib*` and `etc` directories. If the listing shows a
-   top-level directory around them, add `--strip-components=1` to the last command.
+   For 1.43.0 the archive has `etc/` and `lib-emscripten-wasm32/` at its top level, so no `--strip-components` is
+   needed. Afterwards `ldc2-1.43.0-linux-x86_64/lib-emscripten-wasm32/` must exist.
 2. **Emscripten SDK:**
    ```bash
    git clone https://github.com/emscripten-core/emsdk.git ~/toolchains/emsdk
    cd ~/toolchains/emsdk && ./emsdk install latest && ./emsdk activate latest
    ```
+   Cloning is not enough: `emcc` only exists after `install` and `activate`. Verified with 7.0.1.
 3. **Environment** (in each new shell):
    ```bash
    source ~/toolchains/emsdk/emsdk_env.sh
@@ -282,12 +283,33 @@ dub run --config=export -- --target=<id> [options]
    ```bash
    ./tools/build_sdl3_deps.sh web-wasm32
    dub run --config=export --compiler=dmd -- --check-toolchains
-   dub run --config=export --compiler=dmd -- --target=web
+   dub run --config=export --compiler=dmd -- --target=web                       # debug
+   dub run --config=export --compiler=dmd -- --target=web --release --archive   # publishable, plus zip
+   ```
+   The first link downloads the `emdawnwebgpu` port. Without `--release` the build keeps `-sASSERTIONS=1`, which
+   gives readable errors. `build/` is generated output: do not commit it.
+6. **Start the server** and leave it running (`Ctrl+C` stops it; use another port if 8080 is taken):
+   ```bash
    python3 -m http.server 8080 --directory build/web-wasm32
    ```
-   Without `--release` the build keeps `-sASSERTIONS=1`, which gives readable errors.
-6. **Browser:** open `http://localhost:8080` with the developer console open. Expect `App ready`, then the scene.
-   Check keyboard, mouse, resize and audio. Chromium on Linux may need `--enable-unsafe-webgpu --enable-features=Vulkan`.
+   Opening `index.html` through `file://` does not work; WebGPU needs `localhost` or HTTPS.
+7. **Open the game.** On Linux, Chromium browsers may need flags. The separate profile matters: a browser that is
+   already running ignores them.
+   ```bash
+   brave-browser --user-data-dir=/tmp/brave-webgpu --enable-unsafe-webgpu --enable-features=Vulkan \
+       --ignore-gpu-blocklist http://localhost:8080
+   ```
+8. **Check** with the developer console (`F12`) open:
+
+   | Test | Expected |
+   |:---|:---|
+   | Load | Loading overlay disappears; console shows `App ready` |
+   | Picture (`arena_01`) | Blue-gray background, white cube, white sphere, reddish checkered cube |
+   | Resize the window | Scene follows; console shows `Window resized to WxH` |
+   | `Esc` | Game ends; console shows `Player: exited cleanly.` Reload to restart |
+
+   Fullscreen, mouse and audio still need a manual check. Engine `[INFO ]` lines appear at console error level, and
+   Chromium may warn that the canvas format is not the preferred one (an extra copy per frame); both are harmless.
 
 | Symptom | What to try |
 |:---|:---|
@@ -296,6 +318,12 @@ dub run --config=export -- --target=<id> [options]
 | Undefined `_Unwind_*` or `__cpp_exception` | `--link-flag=-fwasm-exceptions` |
 | `memory access out of bounds` at startup | `--link-flag=-sSTACK_SIZE=16777216` |
 | `trying to suspend JS frames` | A suspension crossed a JS callback: save the stack trace |
+| `emcc: command not found` | Run `emsdk install` and `activate`, then source `emsdk_env.sh` |
+| `emdawnwebgpu requires C++` | Link without `-sDEFAULT_TO_CXX=1`: update the exporter |
+| `C preprocessor failed` with linker warnings | `-Xcc=` flags leaked into the compile stage: update the exporter |
+| Page reports missing WebGPU | Check `chrome://gpu` (`brave://gpu`); add `--use-angle=vulkan` |
+| Old version keeps loading | Hard reload (`Ctrl+Shift+R`) |
+| Black canvas | First non-`[INFO ]` console message: usually a shader or pipeline error |
 | WGSL or pipeline validation error | Save the full message: Chrome validates more strictly than wgpu-native |
 
 ---
