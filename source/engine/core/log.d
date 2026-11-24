@@ -1,9 +1,12 @@
 /// Engine-wide logging.
-/// Outputs to stderr for immediate flushing and records entries into an in-memory
+/// Each argument replaces the next `%` placeholder in the message (`%s`, `%d`, `%x`, ...; flags, width
+/// and precision are ignored); arguments left over are appended. `%%` prints `%` when there are
+/// arguments; a message without arguments is printed as is.
+/// Outputs to stderr (on web, below `warn`, to stdout so browsers do not show errors) and records entries into an in-memory
 /// ring buffer for the editor Console panel.
 module engine.core.log;
 
-import core.stdc.stdio : fprintf, stderr, fflush;
+import core.stdc.stdio : fprintf, stderr, stdout, fflush;
 import core.stdc.stdlib : abort;
 
 @safe:
@@ -94,14 +97,57 @@ private void logImpl(Args...)(LogLevel level, string fmt, Args args) nothrow @no
         foreach_reverse (i; 0 .. d) putChar(digits[i]);
     }
 
-    putString(fmt);
+    void putHex(ulong v) nothrow @nogc {
+        char[16] digits = void;
+        size_t d = 0;
+        do {
+            digits[d++] = "0123456789abcdef"[cast(size_t)(v & 15)];
+            v >>= 4;
+        } while (v > 0);
+        foreach_reverse (i; 0 .. d) putChar(digits[i]);
+    }
+
+    // Copies the message up to its next placeholder and returns the conversion letter,
+    // or 0 at the end of the message. With `literal`, placeholders are copied too.
+    size_t f = 0;
+    char nextPlaceholder(bool literal) nothrow @nogc {
+        while (f < fmt.length) {
+            if (fmt[f] == '%') {
+                if (f + 1 < fmt.length && fmt[f + 1] == '%') {
+                    putChar('%');
+                    f += 2;
+                    continue;
+                }
+                size_t q = f + 1;
+                while (q < fmt.length && (fmt[q] == '-' || fmt[q] == '+' || fmt[q] == '.'
+                        || (fmt[q] >= '0' && fmt[q] <= '9'))) q++;
+                if (!literal && q < fmt.length) {
+                    switch (fmt[q]) {
+                        case 's', 'd', 'i', 'u', 'x', 'X', 'f', 'g':
+                            f = q + 1;
+                            return fmt[q];
+                        default:
+                            break;
+                    }
+                }
+            }
+            putChar(fmt[f++]);
+        }
+        return 0;
+    }
+
+    static if (Args.length == 0) putString(fmt);
 
     static foreach (arg; args) {{
         alias T = typeof(arg);
+        immutable conv = nextPlaceholder(false);
         static if (is(T : const(char)[])) {
             putString(arg);
+        } else static if (is(T == bool)) {
+            putString(arg ? "true" : "false");
         } else static if (is(T : long)) {
-            putInt(arg);
+            if (conv == 'x' || conv == 'X') putHex(cast(ulong) arg);
+            else putInt(arg);
         } else static if (is(T : double) || is(T : float)) {
             // Simple float formatting
             long whole = cast(long) arg;
@@ -110,14 +156,14 @@ private void logImpl(Args...)(LogLevel level, string fmt, Args args) nothrow @no
             double frac = arg - cast(double) whole;
             if (frac < 0) frac = -frac;
             putInt(cast(long)(frac * 100.0) % 100);
-        } else static if (is(T == bool)) {
-            putString(arg ? "true" : "false");
         }
     }}
+    static if (Args.length > 0) nextPlaceholder(true); // rest of the message
 
-    // Output to stderr
-    fprintf(stderr, "[%.*s] %.*s\n", cast(int) tags[level].length, tags[level].ptr, cast(int) p, buf.ptr);
-    fflush(stderr);
+    version (WebAssembly) auto stream = level < LogLevel.warn ? stdout : stderr;
+    else auto stream = stderr;
+    fprintf(stream, "[%.*s] %.*s\n", cast(int) tags[level].length, tags[level].ptr, cast(int) p, buf.ptr);
+    fflush(stream);
 
     // Save into history ring buffer
     LogEntry entry;
@@ -132,7 +178,7 @@ private void logImpl(Args...)(LogLevel level, string fmt, Args args) nothrow @no
 
 /// Assertion that always runs (debug + release).
 void ensure(bool cond, string msg = "assertion failed") nothrow @nogc @trusted {
-    if (!cond) fatal("%.*s", cast(int) msg.length, msg.ptr);
+    if (!cond) fatal(msg);
 }
 
 @safe unittest {
@@ -144,4 +190,29 @@ void ensure(bool cond, string msg = "assertion failed") nothrow @nogc @trusted {
     assert(count == 1);
     assert(entries[0].text() == "Test message 42 extra");
     assert(entries[0].level == LogLevel.info);
+
+    static void check(string expected) {
+        LogEntry[1] last;
+        copyLogHistory(last);
+        assert(last[0].text() == expected, last[0].text().idup);
+        clearLogHistory();
+    }
+
+    clearLogHistory();
+    info("scene %s (%d entities)", "arena", 4);
+    check("scene arena (4 entities)");
+    info("abi 0x%08x done %s", 0xabu, true);
+    check("abi 0xab done true");
+    info("100%% of %s", "x", " tail ", 7);
+    check("100% of x tail 7");
+    info("50% done %s", "y");
+    check("50% done y");
+    info("%s and %s", "a");
+    check("a and %s");
+    info("value %s in arg", "%s");
+    check("value %s in arg");
+    info("raw 100%% %s");
+    check("raw 100%% %s");
+    info("x=", 1, " y=", 2);
+    check("x=1 y=2");
 }
