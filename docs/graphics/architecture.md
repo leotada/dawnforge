@@ -300,7 +300,18 @@ All controllers update the internal `Camera` via `lookAt` — they are controlle
 
 ## GPU Backend Fallback, Adapter Info & Render Scale
 
-- **Windows backend fallback (`engine.gpu.context`):** When `DAWNFORGE_WGPU_BACKEND` is unset on Windows, `GpuContext` tries `DX12 → OpenGL → Vulkan → default` instead of requiring Vulkan (avoiding broken Vulkan drivers on pre-Skylake Intel HD GPUs). Set `DAWNFORGE_WGPU_BACKEND=dx12|gl|vulkan|metal` to force a backend.
+- **Multiplatform backend fallback (`engine.gpu.context`, `engine.gpu.context_policy`):** `GpuContext` decouples OS detection (`detectGpuPlatform`) from pure fallback policy (`backendFallbackOrder`):
+  - **Linux:** `Vulkan → OpenGL → default`
+  - **Windows (native):** `DirectX 12 → OpenGL → Vulkan → default` (avoids broken pre-Skylake Intel Vulkan drivers while still reaching Vulkan if D3D12 or OpenGL fails)
+  - **Windows (Wine):** `Vulkan → DirectX 12 → OpenGL → default`
+  - **Android:** `Vulkan → OpenGL ES → default`
+  - **Apple (macOS / iOS):** `Metal → default`
+  - **Web:** `default` (WebGPU)
+  - Set `DAWNFORGE_WGPU_BACKEND` (single backend or comma-separated priority list such as `vulkan,gl`, with fallback to `WGPU_BACKEND`) to prepend preferred backends ahead of the platform chain.
+  - Each candidate is validated end-to-end (`adapter → surface capabilities → RenderProfile limits → device → queue → surface configure` under a validation error scope), releasing handles and recreating the surface on any failure before advancing to the next candidate.
+- **`RenderProfile` (`render3D` vs `render2D`):** `App.create` / `GpuContext.create` accept an optional `RenderProfile` (default `RenderProfile.render3D`). `render3D` validates `maxSampledTexturesPerShaderStage >= 25`, `maxStorageBuffersPerShaderStage >= 7`, `maxComputeInvocationsPerWorkgroup >= 64`, `maxBindGroups >= 4`, and `maxVertexBuffers >= 3` (rejecting under-capable drivers such as Mesa OpenGL so fallback advances to Vulkan). `render2D` requires only `maxSampledTexturesPerShaderStage >= 4` and `maxBindGroups >= 2`. Query `gpu.renderProfile()` and `gpu.supports3D()`.
+- **Surface capability negotiation & offscreen capture fallback (`engine.gpu.renderer`):** `GpuContext.configureSurface()` negotiates `format`, `presentMode`, `alphaMode`, and `usage` from `WGPUSurfaceCapabilities`, only enabling `WGPUTextureUsage.copySrc` when the surface advertises it (avoiding `wgpuSurfaceConfigure` panics on OpenGL) and ignoring `0×0` minimized resizes. When `gpu.surfaceSupportsCopySrc()` is false, `Renderer` lazily allocates an offscreen `copySrc` capture target on `requestCapture()` / `saveScreenshot()` frames and blits it to the swapchain (`post.blitToSurface`).
+- **OS event heartbeat (`setGpuHeartbeat`, `pumpGpuHeartbeat`):** `App.create` registers a throttled `SDL_PumpEvents()` heartbeat before GPU initialization and clears it on `App.destroy`, keeping Win32 and Linux Wayland/X11 windows responsive during shader compilation and `PipelineWarmup`.
 - **Adapter inspection:** `app.gpu.adapterInfo()` returns a POD `AdapterInfo` with `device()`, `vendor()`, `backendName()`, `isIntegrated()`, and `isSoftware()`.
 - **Internal 3D resolution scale:** `app.setRenderScale(float)` (clamped to `0.5..1.0`) scales scene and post-processing targets while keeping UI (`UiBatchRenderer`) and swapchain presentation at native output resolution.
 

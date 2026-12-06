@@ -101,13 +101,17 @@ while (!warm.step(scene, app.renderer, 4.0)) {   // build for ~4 ms, then return
   same `add` calls, after the player changes the graphics options: pipelines that exist already are not
   queued, so only the new variants are built (`total` is 0 when nothing is missing).
 - `step(scene, renderer, budgetMs)` builds queued steps until `budgetMs` has passed, and always at least one,
-  so a budget of 0 advances one step per call. `progress`, `completed` and `total` drive a loading bar;
-  `finish` builds everything at once. A step is one pipeline, or one effect's pipelines.
-- `shadows = false` (before `add`) skips the shadow pipelines when the game draws no shadows.
+  so a budget of 0 advances one step per call, pumping the OS event heartbeat after each step. `progress`,
+  `completed` and `total` drive a loading bar; `finish(scene, renderer)` and
+  `finish(scene, renderer, onProgress)` step through all remaining items while pumping OS events. Each step
+  builds a single pipeline (for scene variants, terrain color/shadow, GTAO, volumetric, auto exposure,
+  SMAA, CMAA2, sharpening, post, or opaque snapshot passes).
+- `shadows = false` (before `add`) skips the shadow pipelines (including terrain shadow) when the game draws no shadows.
 - `addEffects(renderer, snapshot)` also queues the opaque snapshot when a material added is SSR, transmissive
   or soft, or when `snapshot` is set (water, custom passes that read the snapshot).
-- Up to `MAX_WARMUP_TERRAINS` (4) terrains are queued as steps; past that they are built at once. A queued
-  terrain must stay alive until the warmup ends.
+- Up to `MAX_WARMUP_TERRAINS` (4) terrains are queued as steps (both active color variant and shadow pipeline,
+  as `TerrainRenderer.create` defers `mainPipes[0]` and `shadowPipe` until first draw or warmup); past that
+  they are built at once. A queued terrain must stay alive until the warmup ends.
 - Building happens on the calling thread: pipeline creation is not asynchronous in wgpu-native (no
   `wgpuDeviceCreateRenderPipelineAsync` nor pipeline cache in the bindings), so the warmup spreads the cost
   over loading frames instead.
