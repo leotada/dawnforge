@@ -549,6 +549,7 @@ float SDL_GetWindowDisplayScale(SDL_Window* window);
 
 // Events
 bool SDL_PollEvent(SDL_Event* event);
+void SDL_PumpEvents();
 bool SDL_SetHint(const(char)* name, const(char)* value);
 
 // Timer

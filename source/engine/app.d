@@ -43,12 +43,18 @@ struct App {
 
     @disable this(this);
 
+    private static void pumpSdlOsEvents() nothrow @nogc @trusted {
+        SDL_PumpEvents();
+    }
+
     static App create(scope const(char)[] title, uint width, uint height,
-                      WGPUPresentMode presentMode = WGPUPresentMode.fifo) @trusted {
+                      WGPUPresentMode presentMode = WGPUPresentMode.fifo,
+                      RenderProfile profile = RenderProfile.render3D) @trusted {
         import std.string : toStringz;
 
         App app;
         app.window   = Window.create(toStringz(title), width, height);
+        setGpuHeartbeat(&pumpSdlOsEvents, 50);
         // `Window.create` already read the real drawable size (HiDPI, tiling window managers, web canvas): it can
         // differ from the request, and `handleResize` only reports later changes.
         GpuContext.create(
@@ -57,6 +63,7 @@ struct App {
             app.window.width > 0 ? app.window.width : width,
             app.window.height > 0 ? app.window.height : height,
             presentMode,
+            profile,
         );
         app.renderer = Renderer.create(app.gpu);
         app.frameArena = FrameArena(FRAME_ARENA_CAPACITY);
@@ -66,9 +73,10 @@ struct App {
 
     /// Create a headless `App` with an offscreen `GpuContext` and no OS window.
     static App createHeadless(uint width, uint height,
-                              WGPUTextureFormat format = WGPUTextureFormat.rgba8Unorm) @trusted {
+                              WGPUTextureFormat format = WGPUTextureFormat.rgba8Unorm,
+                              RenderProfile profile = RenderProfile.render3D) @trusted {
         App app;
-        GpuContext.createHeadless(app.gpu, width, height, format);
+        GpuContext.createHeadless(app.gpu, width, height, format, profile);
         app.renderer = Renderer.create(app.gpu);
         app.frameArena = FrameArena(FRAME_ARENA_CAPACITY);
         info("Headless App ready (", width, "x", height, ")");
@@ -153,6 +161,12 @@ struct App {
         if (gpu.isHeadless()) return;
         input.beginLateEvents();
         drainEvents();
+    }
+
+    /// Pump OS window messages without draining or modifying input state.
+    void pumpOsEvents() nothrow @nogc @trusted {
+        if (!gpu.isHeadless())
+            SDL_PumpEvents();
     }
 
     private void drainEvents() nothrow @nogc @trusted {
@@ -292,8 +306,10 @@ struct App {
         input.destroy();
         renderer.destroy();
         gpu.destroy();
-        if (window.valid())
+        if (window.valid()) {
+            setGpuHeartbeat(null);
             window.destroy();
+        }
         info("App destroyed");
     }
 
