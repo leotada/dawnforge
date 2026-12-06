@@ -158,12 +158,37 @@ struct VolumetricPass {
     /// Build the pipelines now instead of on the first `run` (loading screens).
     /// `frameLayout` is the scene's group-0 layout (`Scene3DTextured.frameLayout`).
     package(engine) void prewarm(WGPUBindGroupLayout frameLayout) nothrow @nogc {
-        if (device !is null && frameLayout !is null) ensurePipelines(frameLayout);
+        if (device is null || frameLayout is null) return;
+        while (!prewarmStep(frameLayout)) {}
     }
 
-    package(engine) bool prewarmed() const nothrow @nogc { return sm !is null; }
+    package(engine) uint prewarmRemaining() const nothrow @nogc {
+        if (device is null) return 0;
+        uint rem = 0;
+        foreach (p; pipes)
+            if (p is null) rem++;
+        return rem;
+    }
 
-    private void ensurePipelines(WGPUBindGroupLayout frameLayout) nothrow @nogc @trusted {
+    package(engine) bool prewarmStep(WGPUBindGroupLayout frameLayout) nothrow @nogc @trusted {
+        if (device is null || frameLayout is null) return true;
+        ensureSharedResources(frameLayout);
+        foreach (k; 0 .. pipes.length) {
+            if (pipes[k] is null) {
+                buildPipe(k);
+                break;
+            }
+        }
+        return prewarmRemaining() == 0;
+    }
+
+    package(engine) bool prewarmed() const nothrow @nogc { return prewarmRemaining() == 0; }
+
+    private void ensurePipelines(WGPUBindGroupLayout frameLayout) nothrow @nogc {
+        prewarm(frameLayout);
+    }
+
+    private void ensureSharedResources(WGPUBindGroupLayout frameLayout) nothrow @nogc @trusted {
         if (sm !is null) return;
         auto zc = profileZone!"volumetric.create.pipeline"();
         sm = createShaderModule(device, volumetricShaderSource, "volumetric");
@@ -195,37 +220,40 @@ struct VolumetricPass {
         bd.size = UBO_STRIDE * MAX_SCENES;
         ubo = wgpuDeviceCreateBuffer(device, &bd);
         dummy = createRT(device, 1, 1, FORMAT);
+    }
+
+    private void buildPipe(size_t k) nothrow @nogc @trusted {
+        if (pipes[k] !is null) return;
+        auto zc = profileZone!"volumetric.create.pipeline"();
         static immutable string[Pipe.max + 1] entries = ["fs_march", "fs_blur_x", "fs_blur_y", "fs_composite"];
-        foreach (k; 0 .. pipes.length) {
-            WGPUBlendState blend;
-            blend.color.operation = WGPUBlendOperation.add;
-            blend.color.srcFactor = WGPUBlendFactor.one;
-            blend.color.dstFactor = WGPUBlendFactor.srcAlpha;
-            blend.alpha.operation = WGPUBlendOperation.add;
-            blend.alpha.srcFactor = WGPUBlendFactor.zero;
-            blend.alpha.dstFactor = WGPUBlendFactor.one;
-            WGPUColorTargetState ct;
-            ct.format = FORMAT;
-            ct.writeMask = WGPUColorWriteMask.all;
-            if (k == Pipe.composite) {
-                import engine.gpu.post : SCENE_COLOR_FORMAT;
-                ct.format = SCENE_COLOR_FORMAT;
-                ct.blend = &blend;
-            }
-            WGPUFragmentState fs;
-            fs.module_ = sm;
-            fs.entryPoint = wgpuStringView(entries[k].ptr);
-            fs.targetCount = 1;
-            fs.targets = &ct;
-            WGPURenderPipelineDescriptor desc;
-            desc.layout = pl;
-            desc.vertex.module_ = sm;
-            desc.vertex.entryPoint = wgpuStringView("vs_main");
-            desc.fragment = &fs;
-            desc.primitive.topology = WGPUPrimitiveTopology.triangleList;
-            pipes[k] = wgpuDeviceCreateRenderPipeline(device, &desc);
-            if (pipes[k] is null) fatal("Failed to create a volumetric pipeline");
+        WGPUBlendState blend;
+        blend.color.operation = WGPUBlendOperation.add;
+        blend.color.srcFactor = WGPUBlendFactor.one;
+        blend.color.dstFactor = WGPUBlendFactor.srcAlpha;
+        blend.alpha.operation = WGPUBlendOperation.add;
+        blend.alpha.srcFactor = WGPUBlendFactor.zero;
+        blend.alpha.dstFactor = WGPUBlendFactor.one;
+        WGPUColorTargetState ct;
+        ct.format = FORMAT;
+        ct.writeMask = WGPUColorWriteMask.all;
+        if (k == Pipe.composite) {
+            import engine.gpu.post : SCENE_COLOR_FORMAT;
+            ct.format = SCENE_COLOR_FORMAT;
+            ct.blend = &blend;
         }
+        WGPUFragmentState fs;
+        fs.module_ = sm;
+        fs.entryPoint = wgpuStringView(entries[k].ptr);
+        fs.targetCount = 1;
+        fs.targets = &ct;
+        WGPURenderPipelineDescriptor desc;
+        desc.layout = pl;
+        desc.vertex.module_ = sm;
+        desc.vertex.entryPoint = wgpuStringView("vs_main");
+        desc.fragment = &fs;
+        desc.primitive.topology = WGPUPrimitiveTopology.triangleList;
+        pipes[k] = wgpuDeviceCreateRenderPipeline(device, &desc);
+        if (pipes[k] is null) fatal("Failed to create a volumetric pipeline");
     }
 
     private void ensureTargets(WGPUTextureView depth, uint w, uint h, uint div) nothrow @nogc @trusted {

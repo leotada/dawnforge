@@ -9,7 +9,7 @@ import engine.core.log;
 public import engine.gpu.post_types;
 import engine.gpu.auto_exposure : AutoExposurePass, EXPOSURE_STATE_BYTES;
 import engine.gpu.buffer : createStorageBuffer, createUniformBuffer, destroyBuffer, updateBuffer;
-import engine.gpu.context : GpuContext;
+import engine.gpu.context : GpuContext, pumpGpuHeartbeat;
 import engine.gpu.shader : createShaderModule;
 import engine.gpu.post_aa : AaParams, PostAa;
 import engine.gpu.post_util;
@@ -188,10 +188,15 @@ struct PostProcessor {
         p.tonemapPL = makePL(device, p.tonemapBGL);
 
         p.threshPipe = makeFSPipeline(device, p.threshPL, p.threshSM, SCENE_COLOR_FORMAT, false);
+        pumpGpuHeartbeat();
         p.downKarisPipe = makeFSPipeline(device, p.samplePL, p.downKarisSM, SCENE_COLOR_FORMAT, false);
+        pumpGpuHeartbeat();
         p.downPipe = makeFSPipeline(device, p.samplePL, p.downSM, SCENE_COLOR_FORMAT, false);
+        pumpGpuHeartbeat();
         p.upPipe = makeFSPipeline(device, p.samplePL, p.upSM, SCENE_COLOR_FORMAT, false);
+        pumpGpuHeartbeat();
         p.upAddPipe = makeFSPipeline(device, p.samplePL, p.upSM, SCENE_COLOR_FORMAT, true);
+        pumpGpuHeartbeat();
         // Tonemap / FXAA / blit targets are created per-call with surface or LDR format
         p.tonemapPipe = null;
         p.fxaaPipe = null;
@@ -209,8 +214,11 @@ struct PostProcessor {
         surfaceFormat = surfFmt;
         // Tonemap can write to surface (no FXAA) or to rgba8 LDR RT
         tonemapPipe = makeFSPipeline(device, tonemapPL, tonemapSM, WGPUTextureFormat.rgba8Unorm, false);
+        pumpGpuHeartbeat();
         fxaaPipe = makeFSPipeline(device, samplePL, fxaaSM, surfFmt, false);
+        pumpGpuHeartbeat();
         blitPipe = makeFSPipeline(device, samplePL, blitSM, surfFmt, false);
+        pumpGpuHeartbeat();
     }
 
     private void ensureTonemapSurfacePipe() nothrow @nogc @trusted {
@@ -322,36 +330,65 @@ struct PostProcessor {
     /// Build the pipelines the current `settings` use (tone map variant, auto exposure,
     /// AA filter, sharpening), so the next frames build none. Call again after changing
     /// the settings; what exists already is skipped.
-    package(engine) void prewarm() nothrow @nogc @trusted {
+    package(engine) void prewarm() nothrow @nogc {
+        while (!prewarmStep()) {}
+    }
+
+    package(engine) uint prewarmRemaining() const nothrow @nogc {
+        if (device is null) return 0;
+        uint rem = 0;
         immutable useLut = lutView !is null && settings.lutStrength > 0;
-        if (settings.autoExposure.enabled) autoExposure.prewarm();
-        if (settings.autoExposure.enabled || useLut) ensureGraded();
+        if (settings.autoExposure.enabled) rem += autoExposure.prewarmRemaining();
+        if (settings.autoExposure.enabled || useLut) {
+            if (gradedPipe is null) rem++;
+            if (gradedToSurfacePipe is null) rem++;
+        }
         immutable mode = settings.effectiveAa();
         immutable sharpen = settings.sharpness > 0;
         if (mode == AaMode.off && !sharpen) {
-            ensureTonemapSurfacePipe();
-            return;
+            if (tonemapToSurfacePipe is null) rem++;
+            return rem;
         }
-        if (mode == AaMode.cmaa2) ensureLdrStorage();
-        if (mode == AaMode.fxaa && sharpen && fxaaLdrPipe is null)
-            fxaaLdrPipe = makeFSPipeline(device, samplePL, fxaaSM, WGPUTextureFormat.rgba8Unorm, false);
-        aa.prewarm(mode == AaMode.fxaaQuality, mode == AaMode.smaa, mode == AaMode.cmaa2, sharpen);
+        if (mode == AaMode.fxaa && sharpen && fxaaLdrPipe is null) rem++;
+        rem += aa.prewarmRemaining(mode == AaMode.fxaaQuality, mode == AaMode.smaa, mode == AaMode.cmaa2, sharpen);
+        return rem;
+    }
+
+    package(engine) bool prewarmStep() nothrow @nogc @trusted {
+        if (device is null) return true;
+        immutable useLut = lutView !is null && settings.lutStrength > 0;
+        immutable mode = settings.effectiveAa();
+        immutable sharpen = settings.sharpness > 0;
+        if (settings.autoExposure.enabled && !autoExposure.prewarmed()) {
+            autoExposure.prewarmStep();
+        } else if ((settings.autoExposure.enabled || useLut) && gradedPipe is null) {
+            ensureGradedResources();
+            gradedPipe = makeFSPipeline(device, gradedPL, gradedSM, WGPUTextureFormat.rgba8Unorm, false);
+        } else if ((settings.autoExposure.enabled || useLut) && gradedToSurfacePipe is null) {
+            ensureGradedResources();
+            gradedToSurfacePipe = makeFSPipeline(device, gradedPL, gradedSM, surfaceFormat, false);
+        } else if (mode == AaMode.off && !sharpen) {
+            ensureTonemapSurfacePipe();
+        } else {
+            if (mode == AaMode.cmaa2) ensureLdrStorage();
+            if (mode == AaMode.fxaa && sharpen && fxaaLdrPipe is null) {
+                fxaaLdrPipe = makeFSPipeline(device, samplePL, fxaaSM, WGPUTextureFormat.rgba8Unorm, false);
+            } else {
+                aa.prewarmStep(mode == AaMode.fxaaQuality, mode == AaMode.smaa, mode == AaMode.cmaa2, sharpen);
+            }
+        }
+        return prewarmRemaining() == 0;
     }
 
     /// Whether `prewarm` has nothing left to build for the current settings.
     package(engine) bool prewarmed() const nothrow @nogc {
-        immutable useLut = lutView !is null && settings.lutStrength > 0;
-        if (settings.autoExposure.enabled && !autoExposure.prewarmed()) return false;
-        if ((settings.autoExposure.enabled || useLut) && gradedSM is null) return false;
+        if (prewarmRemaining() != 0) return false;
         immutable mode = settings.effectiveAa();
-        immutable sharpen = settings.sharpness > 0;
-        if (mode == AaMode.off && !sharpen) return tonemapToSurfacePipe !is null;
         if (mode == AaMode.cmaa2 && !ldrStorage && width != 0) return false;
-        if (mode == AaMode.fxaa && sharpen && fxaaLdrPipe is null) return false;
-        return aa.prewarmed(mode == AaMode.fxaaQuality, mode == AaMode.smaa, mode == AaMode.cmaa2, sharpen);
+        return true;
     }
 
-    private void ensureGraded() nothrow @nogc @trusted {
+    private void ensureGradedResources() nothrow @nogc @trusted {
         if (gradedSM !is null) return;
         gradedSM = createShaderModule(device, tonemapGradedShaderSource, "tonemap_graded");
         if (gradedSM is null) fatal("Failed to create the graded tone map shader module");
@@ -374,13 +411,19 @@ struct PostProcessor {
         d.entries = e.ptr;
         gradedBGL = wgpuDeviceCreateBindGroupLayout(device, &d);
         gradedPL = makePL(device, gradedBGL);
-        gradedPipe = makeFSPipeline(device, gradedPL, gradedSM, WGPUTextureFormat.rgba8Unorm, false);
-        gradedToSurfacePipe = makeFSPipeline(device, gradedPL, gradedSM, surfaceFormat, false);
         unitExposure = createStorageBuffer(device, EXPOSURE_STATE_BYTES);
         immutable float[4] one = [1, 0, 0, 1];
         updateBuffer(queue, unitExposure, one[]);
         immutable ushort[8 * 4] black;
         makeLutTexture(2, black[], noLutTex, noLutView);
+    }
+
+    private void ensureGraded() nothrow @nogc @trusted {
+        ensureGradedResources();
+        if (gradedPipe is null)
+            gradedPipe = makeFSPipeline(device, gradedPL, gradedSM, WGPUTextureFormat.rgba8Unorm, false);
+        if (gradedToSurfacePipe is null)
+            gradedToSurfacePipe = makeFSPipeline(device, gradedPL, gradedSM, surfaceFormat, false);
     }
 
     private WGPUBindGroup makeGradedBG(WGPUTextureView scene, WGPUTextureView bloom) nothrow @nogc @trusted {

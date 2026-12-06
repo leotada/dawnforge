@@ -8,6 +8,7 @@ module engine.scene.pipeline_warmup;
 
 @safe:
 
+import engine.gpu.context : pumpGpuHeartbeat;
 import engine.gpu.pipeline : BlendMode, RenderState;
 
 /// What a `PipelineKey` builds.
@@ -147,7 +148,7 @@ struct PipelineWarmup {
     /// Also queue the shadow pipelines of the meshes added (set before `add`).
     bool shadows = true;
 
-    private enum ItemKind : ubyte { scene, terrain, ambientOcclusion, volumetrics, post, opaqueSnapshot }
+    private enum ItemKind : ubyte { scene, terrain, terrainShadow, ambientOcclusion, volumetrics, post, opaqueSnapshot }
     private static struct Item {
         ItemKind kind;
         ubyte terrain;
@@ -203,20 +204,27 @@ struct PipelineWarmup {
         }
     }
 
-    /// Queue the color pipeline the terrain draws with (it must stay alive until the
+    /// Queue the color and shadow pipelines the terrain draws with (it must stay alive until the
     /// warmup ends, and be attached to its scene).
     void addTerrain(ref TerrainRenderer terrain) nothrow @nogc @trusted {
-        if (terrain.mainPipeReady(aoPass != 0)) return;
-        foreach (i; 0 .. terrainCount) if (terrains[i] is &terrain) return;
-        if (terrainCount >= MAX_WARMUP_TERRAINS) {
-            terrain.prewarm(aoPass != 0); // no slot left: build it now
-            return;
+        immutable bool needMain = !terrain.mainPipeReady(aoPass != 0);
+        immutable bool needShadow = shadows && terrain.castsShadows && !terrain.shadowPipeReady;
+        if (!needMain && !needShadow) return;
+        ubyte slot = ubyte.max;
+        foreach (i; 0 .. terrainCount) {
+            if (terrains[i] is &terrain) { slot = cast(ubyte) i; break; }
         }
-        terrains[terrainCount] = &terrain;
-        Item it;
-        it.kind = ItemKind.terrain;
-        it.terrain = cast(ubyte) terrainCount++;
-        items.put(it);
+        if (slot == ubyte.max) {
+            if (terrainCount >= MAX_WARMUP_TERRAINS) {
+                if (needMain) terrain.prewarm(aoPass != 0); // no slot left: build it now
+                if (needShadow) terrain.prewarmShadow();
+                return;
+            }
+            slot = cast(ubyte) terrainCount++;
+            terrains[slot] = &terrain;
+        }
+        if (needMain) queueTerrain(ItemKind.terrain, slot);
+        if (needShadow) queueTerrain(ItemKind.terrainShadow, slot);
     }
 
     /// Queue the passes the current renderer settings run: GTAO, volumetric light,
@@ -224,10 +232,10 @@ struct PipelineWarmup {
     /// material added reads it (SSR, transmissive, soft) or `snapshot` is set
     /// (water, custom passes). Call after the `add` calls.
     void addEffects(ref Renderer renderer, bool snapshot = false) nothrow @nogc {
-        if (renderer.aoAvailable && !renderer.ambientOcclusionPrewarmed) queue(ItemKind.ambientOcclusion);
-        if (renderer.volumetricsAvailable && !renderer.volumetricsPrewarmed) queue(ItemKind.volumetrics);
-        if (!renderer.postPrewarmed) queue(ItemKind.post);
-        if ((snapshot || needSnapshot) && !renderer.opaqueSnapshotPrewarmed) queue(ItemKind.opaqueSnapshot);
+        if (renderer.aoAvailable) queueCount(ItemKind.ambientOcclusion, renderer.ambientOcclusionPrewarmRemaining());
+        if (renderer.volumetricsAvailable) queueCount(ItemKind.volumetrics, renderer.volumetricsPrewarmRemaining());
+        queueCount(ItemKind.post, renderer.postPrewarmRemaining());
+        if (snapshot || needSnapshot) queueCount(ItemKind.opaqueSnapshot, renderer.opaqueSnapshotPrewarmRemaining());
     }
 
     /// Build queued pipelines for about `budgetMs` (at least one per call). Returns true
@@ -238,6 +246,7 @@ struct PipelineWarmup {
         while (done_ < items.length) {
             run(scene, renderer, items[done_]);
             done_++;
+            pumpGpuHeartbeat();
             if ((MonoTime.currTime - t0).total!"usecs" >= budgetMs * 1000.0) break;
         }
         return done;
@@ -245,7 +254,15 @@ struct PipelineWarmup {
 
     /// Build everything queued now.
     void finish(ref Scene3DTextured scene, ref Renderer renderer) {
-        while (!step(scene, renderer, double.infinity)) {}
+        while (!step(scene, renderer, 0)) {}
+    }
+
+    /// Build everything queued now, pumping OS events and reporting `progress` (0..1) after each step.
+    void finish(ref Scene3DTextured scene, ref Renderer renderer, scope void delegate(float progress) @safe onProgress) {
+        while (!step(scene, renderer, 0)) {
+            if (onProgress !is null) onProgress(progress);
+        }
+        if (onProgress !is null) onProgress(progress);
     }
 
     /// No queued step is left.
@@ -279,11 +296,24 @@ struct PipelineWarmup {
         items.put(it);
     }
 
-    private void queue(ItemKind kind) nothrow @nogc {
-        foreach (ref it; items[]) if (it.kind == kind) return;
+    private void queueTerrain(ItemKind kind, ubyte slot) nothrow @nogc {
+        foreach (ref it; items[])
+            if (it.kind == kind && it.terrain == slot) return;
         Item it;
         it.kind = kind;
+        it.terrain = slot;
         items.put(it);
+    }
+
+    private void queueCount(ItemKind kind, uint targetCount) nothrow @nogc {
+        uint existing = 0;
+        foreach (ref it; items[done_ .. items.length])
+            if (it.kind == kind) existing++;
+        foreach (_; existing .. targetCount) {
+            Item it;
+            it.kind = kind;
+            items.put(it);
+        }
     }
 
     private void run(ref Scene3DTextured scene, ref Renderer renderer, ref const Item it) @trusted {
@@ -294,17 +324,20 @@ struct PipelineWarmup {
             case ItemKind.terrain:
                 terrains[it.terrain].prewarm(aoPass != 0);
                 break;
+            case ItemKind.terrainShadow:
+                terrains[it.terrain].prewarmShadow();
+                break;
             case ItemKind.ambientOcclusion:
-                renderer.prewarmAmbientOcclusion();
+                renderer.prewarmAmbientOcclusionStep();
                 break;
             case ItemKind.volumetrics:
-                renderer.prewarmVolumetrics(scene.frameLayout());
+                renderer.prewarmVolumetricsStep(scene.frameLayout());
                 break;
             case ItemKind.post:
-                renderer.prewarmPost();
+                renderer.prewarmPostStep();
                 break;
             case ItemKind.opaqueSnapshot:
-                renderer.prewarmOpaqueSnapshot();
+                renderer.prewarmOpaqueSnapshotStep();
                 break;
         }
     }

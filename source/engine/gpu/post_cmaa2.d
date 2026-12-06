@@ -91,11 +91,37 @@ struct Cmaa2Pass {
     }
 
     /// Build the compute pipelines now instead of on the first `run`.
-    package(engine) void prewarm() nothrow @nogc { ensurePipelines(); }
+    package(engine) void prewarm() nothrow @nogc {
+        while (!prewarmStep()) {}
+    }
 
-    package(engine) bool prewarmed() const nothrow @nogc { return sm !is null; }
+    package(engine) uint prewarmRemaining() const nothrow @nogc {
+        if (device is null) return 0;
+        uint rem = 0;
+        foreach (p; pipe)
+            if (p is null) rem++;
+        return rem;
+    }
 
-    private void ensurePipelines() nothrow @nogc @trusted {
+    package(engine) bool prewarmStep() nothrow @nogc @trusted {
+        if (device is null) return true;
+        ensureSharedResources();
+        foreach (s; 0 .. STAGES) {
+            if (pipe[s] is null) {
+                buildStagePipe(s);
+                break;
+            }
+        }
+        return prewarmRemaining() == 0;
+    }
+
+    package(engine) bool prewarmed() const nothrow @nogc { return prewarmRemaining() == 0; }
+
+    private void ensurePipelines() nothrow @nogc {
+        prewarm();
+    }
+
+    private void ensureSharedResources() nothrow @nogc @trusted {
         if (sm !is null) return;
         auto zc = profileZone!"post.create.pipeline"();
         sm = createShaderModule(device, cmaa2ShaderSource);
@@ -103,8 +129,6 @@ struct Cmaa2Pass {
         ubo = createUniformBuffer(device, Cmaa2Params.sizeof);
         control = createStorageBuffer(device, 16);
         args = createBufferWithUsage(device, 16, WGPUBufferUsage.storage | WGPUBufferUsage.indirect);
-        static immutable string[STAGES] entries =
-            ["cs_edges", "cs_args_process", "cs_process", "cs_args_apply", "cs_apply"];
         foreach (s; 0 .. STAGES) {
             WGPUBindGroupLayoutEntry[BINDINGS] e;
             uint n = 0;
@@ -131,13 +155,20 @@ struct Cmaa2Pass {
             pd.bindGroupLayoutCount = 1;
             pd.bindGroupLayouts = &bgl[s];
             pl[s] = wgpuDeviceCreatePipelineLayout(device, &pd);
-            WGPUComputePipelineDescriptor cd;
-            cd.layout = pl[s];
-            cd.compute.module_ = sm;
-            cd.compute.entryPoint = wgpuStringView(entries[s].ptr);
-            pipe[s] = wgpuDeviceCreateComputePipeline(device, &cd);
-            if (pipe[s] is null) fatal("Failed to create a CMAA2 pipeline");
         }
+    }
+
+    private void buildStagePipe(size_t s) nothrow @nogc @trusted {
+        if (pipe[s] !is null) return;
+        auto zc = profileZone!"post.create.pipeline"();
+        static immutable string[STAGES] entries =
+            ["cs_edges", "cs_args_process", "cs_process", "cs_args_apply", "cs_apply"];
+        WGPUComputePipelineDescriptor cd;
+        cd.layout = pl[s];
+        cd.compute.module_ = sm;
+        cd.compute.entryPoint = wgpuStringView(entries[s].ptr);
+        pipe[s] = wgpuDeviceCreateComputePipeline(device, &cd);
+        if (pipe[s] is null) fatal("Failed to create a CMAA2 pipeline");
     }
 
     private void ensureTargets(WGPUTextureView image, uint w, uint h) nothrow @nogc @trusted {

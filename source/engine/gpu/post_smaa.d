@@ -92,16 +92,41 @@ struct SmaaPass {
 
     /// Build the pipelines and tables of a later `run` with the same `toSurface` / `dstFormat`.
     package(engine) void prewarm(bool toSurface, WGPUTextureFormat dstFormat) nothrow @nogc {
-        ensure();
+        while (!prewarmStep(toSurface, dstFormat)) {}
+    }
+
+    package(engine) uint prewarmRemaining(bool toSurface) const nothrow @nogc {
+        if (device is null) return 0;
+        return (edgePipe is null ? 1u : 0u)
+             + (weightPipe is null ? 1u : 0u)
+             + (blendPipe[toSurface ? 0 : 1] is null ? 1u : 0u);
+    }
+
+    package(engine) bool prewarmStep(bool toSurface, WGPUTextureFormat dstFormat) nothrow @nogc {
+        if (device is null) return true;
+        ensureSharedResources();
         immutable slot = toSurface ? 0 : 1;
-        if (blendPipe[slot] is null) blendPipe[slot] = makePipe("fs_blend", dstFormat);
+        if (edgePipe is null) {
+            edgePipe = makePipe("fs_edges", WGPUTextureFormat.rg8Unorm);
+        } else if (weightPipe is null) {
+            weightPipe = makePipe("fs_weights", WGPUTextureFormat.rgba8Unorm);
+        } else if (blendPipe[slot] is null) {
+            blendPipe[slot] = makePipe("fs_blend", dstFormat);
+        }
+        return prewarmRemaining(toSurface) == 0;
     }
 
     package(engine) bool prewarmed(bool toSurface) const nothrow @nogc {
-        return sm !is null && blendPipe[toSurface ? 0 : 1] !is null;
+        return prewarmRemaining(toSurface) == 0;
     }
 
     private void ensure() nothrow @nogc @trusted {
+        ensureSharedResources();
+        if (edgePipe is null) edgePipe = makePipe("fs_edges", WGPUTextureFormat.rg8Unorm);
+        if (weightPipe is null) weightPipe = makePipe("fs_weights", WGPUTextureFormat.rgba8Unorm);
+    }
+
+    private void ensureSharedResources() nothrow @nogc @trusted {
         if (sm !is null) return;
         sm = createShaderModule(device, smaaShaderSource);
         if (sm is null) fatal("Failed to create the SMAA shader module");
@@ -128,8 +153,6 @@ struct SmaaPass {
         pd.bindGroupLayouts = &bgl;
         pl = wgpuDeviceCreatePipelineLayout(device, &pd);
         ubo = createUniformBuffer(device, SmaaParams.sizeof);
-        edgePipe = makePipe("fs_edges", WGPUTextureFormat.rg8Unorm);
-        weightPipe = makePipe("fs_weights", WGPUTextureFormat.rgba8Unorm);
         dummy = createRT(device, 1, 1, WGPUTextureFormat.rgba8Unorm);
         areaTex = createRT(device, AREA_W, AREA_H, WGPUTextureFormat.rg8Unorm, WGPUTextureUsage.copyDst);
         searchTex = createRT(device, SEARCH_W, SEARCH_H, WGPUTextureFormat.r8Unorm, WGPUTextureUsage.copyDst);

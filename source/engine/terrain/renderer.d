@@ -234,6 +234,16 @@ struct TerrainRenderer {
         return mainPipes[mainVariant(ambientAlpha, scene.receivesDecals, scene.receivesDecalParallax)] !is null;
     }
 
+    /// Whether the shadow pipeline is built.
+    package(engine) bool shadowPipeReady() const nothrow @nogc { return shadowPipe !is null; }
+    /// Whether this terrain casts shadows.
+    package(engine) bool castsShadows() const nothrow @nogc { return settings.castShadows; }
+
+    /// Build the shadow pipeline now (`PipelineWarmup`).
+    package(engine) void prewarmShadow() nothrow @nogc {
+        ensureShadowPipe();
+    }
+
     /// Build that pipeline now (`PipelineWarmup`).
     package(engine) void prewarm(bool ambientAlpha) nothrow @nogc {
         if (scene is null) return;
@@ -267,6 +277,7 @@ struct TerrainRenderer {
     private void drawShadow(WGPURenderPassEncoder pass, WGPUBindGroup vpBg, uint dynOffset,
                             ref const Frustum view) nothrow @nogc @trusted {
         if (!settings.castShadows || terrain is null || shadowViewIndex >= MAX_SHADOW_VIEWS) return;
+        ensureShadowPipe();
         auto ch = &terrain.chunks;
         uint[MAX_TERRAIN_LODS] first, count;
         immutable n = ch.gatherShadow(view, ch.scratch, first, count);
@@ -409,14 +420,19 @@ struct TerrainRenderer {
         pld.bindGroupLayouts = shadowLayouts.ptr;
         shadowPipeLayout = wgpuDeviceCreatePipelineLayout(device, &pld);
 
+        // Defer `mainPipes` and `shadowPipe` to first draw or `PipelineWarmup` so unused default
+        // variants (e.g. non-decal / non-AO) are never compiled unnecessarily on startup.
+    }
+
+    private void ensureShadowPipe() nothrow @nogc @trusted {
+        if (shadowPipe !is null || device is null) return;
+        auto zc = profileZone!"terrain.create.pipeline"();
         WGPUVertexAttribute attr = { format: WGPUVertexFormat.float32x4, offset: 0, shaderLocation: 0 };
         WGPUVertexBufferLayout vbl;
         vbl.arrayStride = TerrainChunkInstance.sizeof;
         vbl.stepMode = WGPUVertexStepMode.instance_;
         vbl.attributeCount = 1;
         vbl.attributes = &attr;
-
-        mainPipes[0] = createMainPipe(false, false, false);
 
         WGPUDepthStencilState sdepth;
         sdepth.format = WGPUTextureFormat.depth32Float;

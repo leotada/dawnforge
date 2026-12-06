@@ -16,7 +16,7 @@ import bindings.wgpu;
 import engine.core.log : fatal, info;
 import engine.gpu.buffer : createIndexBuffer, createUniformBuffer, createVertexBuffer,
     destroyBuffer, releaseBindGroup, updateBuffer;
-import engine.gpu.context : GpuContext;
+import engine.gpu.context : GpuContext, pumpGpuHeartbeat;
 import engine.gpu.renderer : FrameContext, Renderer, SnapshotParts;
 import engine.gpu.shader : createShaderModule;
 import engine.gpu.shaders : waterSimCsShaderSource, waterSurfaceShaderSource;
@@ -154,6 +154,7 @@ struct WaterRenderer {
         r.simModule = createShaderModule(r.device, simShaderSrc);
         if (r.surfaceModule is null || r.simModule is null) fatal("Water shader compile failed");
         r.surfacePipe = createSurfacePipeline(r.device, r.surfacePipeLayout, r.surfaceModule);
+        pumpGpuHeartbeat();
         r.simPipe = createSimPipeline(r.device, r.simPipeLayout, r.simModule);
         if (r.surfacePipe is null || r.simPipe is null) fatal("Water pipeline creation failed");
         return r;

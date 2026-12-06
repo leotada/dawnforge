@@ -3,6 +3,7 @@ module engine.gpu.pipeline;
 
 import bindings.wgpu;
 import engine.gpu.clustered : DECAL_RECORD_SIZE;
+import engine.gpu.context : pumpGpuHeartbeat;
 import engine.gpu.shader;
 import engine.gpu.shaders;
 import engine.core.log;
@@ -676,16 +677,14 @@ Pipeline3D createTexturedPipeline3D(WGPUDevice device, WGPUTextureFormat surface
     result.pipelineLayout = wgpuDeviceCreatePipelineLayout(device, &plDesc);
 
     result.pipeline = createTexturedDrawPipeline(device, result.shaderModule, result.pipelineLayout, surfaceFormat, 32, false);
-    if (result.pipeline is null) {
-        fatal("Failed to create textured 3D render pipeline");
-    }
+    if (result.pipeline is null) fatal("Failed to create textured 3D render pipeline");
+    pumpGpuHeartbeat();
 
     result.shaderModuleTangent = createShaderModule(device, kTextured3dTangentWgsl);
-    if (result.shaderModuleTangent is null)
-        fatal("Failed to create textured 3D tangent shader module");
+    if (result.shaderModuleTangent is null) fatal("Failed to create textured 3D tangent shader module");
     result.pipelineTangent = createTexturedDrawPipeline(device, result.shaderModuleTangent, result.pipelineLayout, surfaceFormat, 48, true);
-    if (result.pipelineTangent is null)
-        fatal("Failed to create textured 3D tangent render pipeline");
+    if (result.pipelineTangent is null) fatal("Failed to create textured 3D tangent render pipeline");
+    pumpGpuHeartbeat();
 
     // --- Group 3 (skinned PBR): concatenated joint palette storage buffer ---
     WGPUBindGroupLayoutEntry skinEntry;
@@ -898,8 +897,7 @@ SurfacePipelines createSurfacePipelines(ref Pipeline3D base, WGPUDevice device, 
     if (base.pipelineLayout is null || device is null) return result;
     result.shaderModule = createShaderModule(device, wgsl, "custom_surface");
     result.shaderModuleTangent = createShaderModule(device, wgslTangent, "custom_surface_tangent");
-    if (result.shaderModule !is null)
-        result.pipeline = createTexturedDrawPipeline(device, result.shaderModule, base.pipelineLayout, surfaceFormat, 32, false);
+    if (result.shaderModule !is null) { result.pipeline = createTexturedDrawPipeline(device, result.shaderModule, base.pipelineLayout, surfaceFormat, 32, false); pumpGpuHeartbeat(); }
     if (result.shaderModuleTangent !is null)
         result.pipelineTangent = createTexturedDrawPipeline(device, result.shaderModuleTangent, base.pipelineLayout, surfaceFormat, 48, true);
     if (!result.valid) result.release();

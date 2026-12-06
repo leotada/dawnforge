@@ -157,20 +157,37 @@ struct Renderer {
 
     /// Build the post-processing pipelines the current `postSettings` use (`PipelineWarmup`).
     package(engine) void prewarmPost() nothrow @nogc { post.prewarm(); }
+    package(engine) uint postPrewarmRemaining() const nothrow @nogc { return post.prewarmRemaining(); }
+    package(engine) bool prewarmPostStep() nothrow @nogc { return post.prewarmStep(); }
     package(engine) bool postPrewarmed() const nothrow @nogc { return post.prewarmed(); }
 
     /// Build the GTAO pipelines now (`PipelineWarmup`).
     package(engine) void prewarmAmbientOcclusion() nothrow @nogc { gtao.prewarm(); }
+    package(engine) uint ambientOcclusionPrewarmRemaining() const nothrow @nogc { return gtao.prewarmRemaining(); }
+    package(engine) bool prewarmAmbientOcclusionStep() nothrow @nogc { return gtao.prewarmStep(); }
     package(engine) bool ambientOcclusionPrewarmed() const nothrow @nogc { return gtao.prewarmed(); }
 
     /// Build the volumetric pipelines now; `frameLayout` is the scene's group-0 layout.
     package(engine) void prewarmVolumetrics(WGPUBindGroupLayout frameLayout) nothrow @nogc {
         volumetric.prewarm(frameLayout);
     }
+    package(engine) uint volumetricsPrewarmRemaining() const nothrow @nogc { return volumetric.prewarmRemaining(); }
+    package(engine) bool prewarmVolumetricsStep(WGPUBindGroupLayout frameLayout) nothrow @nogc {
+        return volumetric.prewarmStep(frameLayout);
+    }
     package(engine) bool volumetricsPrewarmed() const nothrow @nogc { return volumetric.prewarmed(); }
 
     /// Build the opaque snapshot (refraction, SSR, soft particles) pipelines now.
     package(engine) void prewarmOpaqueSnapshot() nothrow @nogc { ensureOpaqueSnapshot(); }
+    package(engine) uint opaqueSnapshotPrewarmRemaining() const nothrow @nogc {
+        return (opaqueDownPipe is null ? 1u : 0u) + (depthCopyPipe is null ? 1u : 0u);
+    }
+    package(engine) bool prewarmOpaqueSnapshotStep() nothrow @nogc {
+        if (opaqueDownPipe is null) ensureOpaqueDownPipe();
+        else if (depthCopyPipe is null) ensureDepthCopyPipe();
+        if (opaqueDownPipe !is null && depthCopyPipe !is null) finalizeOpaqueSnapshotTargets();
+        return opaqueSnapshotPrewarmRemaining() == 0;
+    }
     package(engine) bool opaqueSnapshotPrewarmed() const nothrow @nogc {
         return opaqueDownPipe !is null && depthCopyPipe !is null;
     }
@@ -371,115 +388,127 @@ struct Renderer {
         if (opaqueColorTex !is null)   { wgpuTextureRelease(opaqueColorTex); opaqueColorTex = null; }
     }
 
-    private void ensureOpaqueSnapshot() nothrow @nogc @trusted {
-        if (opaqueDownPipe is null) {
-            auto zc = profileZone!"renderer.create.opaqueSnapshot"();
-            WGPUSamplerDescriptor sd;
-            sd.addressModeU  = WGPUAddressMode.clampToEdge;
-            sd.addressModeV  = WGPUAddressMode.clampToEdge;
-            sd.addressModeW  = WGPUAddressMode.clampToEdge;
-            sd.magFilter     = WGPUFilterMode.linear;
-            sd.minFilter     = WGPUFilterMode.linear;
-            sd.mipmapFilter  = WGPUMipmapFilterMode.nearest;
-            sd.lodMinClamp   = 0;
-            sd.lodMaxClamp   = 1;
-            sd.maxAnisotropy = 1;
-            opaqueDownSampler = wgpuDeviceCreateSampler(device, &sd);
+    private void ensureOpaqueDownPipe() nothrow @nogc @trusted {
+        if (opaqueDownPipe !is null) return;
+        auto zc = profileZone!"renderer.create.opaqueSnapshot"();
+        WGPUSamplerDescriptor sd;
+        sd.addressModeU  = WGPUAddressMode.clampToEdge;
+        sd.addressModeV  = WGPUAddressMode.clampToEdge;
+        sd.addressModeW  = WGPUAddressMode.clampToEdge;
+        sd.magFilter     = WGPUFilterMode.linear;
+        sd.minFilter     = WGPUFilterMode.linear;
+        sd.mipmapFilter  = WGPUMipmapFilterMode.nearest;
+        sd.lodMinClamp   = 0;
+        sd.lodMaxClamp   = 1;
+        sd.maxAnisotropy = 1;
+        opaqueDownSampler = wgpuDeviceCreateSampler(device, &sd);
 
-            WGPUBindGroupLayoutEntry[2] bglEntries;
-            bglEntries[0].binding      = 0;
-            bglEntries[0].visibility   = WGPUShaderStage.fragment;
-            bglEntries[0].sampler.type = WGPUSamplerBindingType.filtering;
-            bglEntries[1].binding               = 1;
-            bglEntries[1].visibility            = WGPUShaderStage.fragment;
-            bglEntries[1].texture.sampleType    = WGPUTextureSampleType.float_;
-            bglEntries[1].texture.viewDimension = WGPUTextureViewDimension.dim2D;
+        WGPUBindGroupLayoutEntry[2] bglEntries;
+        bglEntries[0].binding      = 0;
+        bglEntries[0].visibility   = WGPUShaderStage.fragment;
+        bglEntries[0].sampler.type = WGPUSamplerBindingType.filtering;
+        bglEntries[1].binding               = 1;
+        bglEntries[1].visibility            = WGPUShaderStage.fragment;
+        bglEntries[1].texture.sampleType    = WGPUTextureSampleType.float_;
+        bglEntries[1].texture.viewDimension = WGPUTextureViewDimension.dim2D;
 
-            WGPUBindGroupLayoutDescriptor bgld;
-            bgld.entryCount = 2;
-            bgld.entries    = bglEntries.ptr;
-            opaqueDownBGL = wgpuDeviceCreateBindGroupLayout(device, &bgld);
+        WGPUBindGroupLayoutDescriptor bgld;
+        bgld.entryCount = 2;
+        bgld.entries    = bglEntries.ptr;
+        opaqueDownBGL = wgpuDeviceCreateBindGroupLayout(device, &bgld);
 
-            WGPUPipelineLayoutDescriptor pld;
-            pld.bindGroupLayoutCount = 1;
-            pld.bindGroupLayouts     = &opaqueDownBGL;
-            opaqueDownPL = wgpuDeviceCreatePipelineLayout(device, &pld);
+        WGPUPipelineLayoutDescriptor pld;
+        pld.bindGroupLayoutCount = 1;
+        pld.bindGroupLayouts     = &opaqueDownBGL;
+        opaqueDownPL = wgpuDeviceCreatePipelineLayout(device, &pld);
 
-            static immutable string downSrc = bloomDownsampleShaderSource;
-            opaqueDownSM = createShaderModule(device, downSrc);
-            if (opaqueDownSM is null) fatal("Failed to compile post_bloom_down.wgsl for opaque pyramid");
+        static immutable string downSrc = bloomDownsampleShaderSource;
+        opaqueDownSM = createShaderModule(device, downSrc);
+        if (opaqueDownSM is null) fatal("Failed to compile post_bloom_down.wgsl for opaque pyramid");
 
-            WGPUColorTargetState ct;
-            ct.format    = SCENE_COLOR_FORMAT;
-            ct.writeMask = WGPUColorWriteMask.all;
+        WGPUColorTargetState ct;
+        ct.format    = SCENE_COLOR_FORMAT;
+        ct.writeMask = WGPUColorWriteMask.all;
 
-            WGPUFragmentState fs;
-            fs.module_     = opaqueDownSM;
-            fs.entryPoint  = wgpuStringView("fs_main");
-            fs.targetCount = 1;
-            fs.targets     = &ct;
+        WGPUFragmentState fs;
+        fs.module_     = opaqueDownSM;
+        fs.entryPoint  = wgpuStringView("fs_main");
+        fs.targetCount = 1;
+        fs.targets     = &ct;
 
-            WGPURenderPipelineDescriptor pd;
-            pd.layout             = opaqueDownPL;
-            pd.vertex.module_     = opaqueDownSM;
-            pd.vertex.entryPoint  = wgpuStringView("vs_main");
-            pd.primitive.topology = WGPUPrimitiveTopology.triangleList;
-            pd.fragment           = &fs;
-            pd.multisample.count  = 1;
-            pd.multisample.mask   = ~0u;
-            opaqueDownPipe = wgpuDeviceCreateRenderPipeline(device, &pd);
-            if (opaqueDownPipe is null) fatal("Failed to create opaque downsample pipeline");
-        }
-        if (depthCopyPipe is null) {
-            WGPUBindGroupLayoutEntry bgle;
-            bgle.binding = 0;
-            bgle.visibility = WGPUShaderStage.fragment;
-            bgle.texture.sampleType = WGPUTextureSampleType.depth;
-            bgle.texture.viewDimension = WGPUTextureViewDimension.dim2D;
+        WGPURenderPipelineDescriptor pd;
+        pd.layout             = opaqueDownPL;
+        pd.vertex.module_     = opaqueDownSM;
+        pd.vertex.entryPoint  = wgpuStringView("vs_main");
+        pd.primitive.topology = WGPUPrimitiveTopology.triangleList;
+        pd.fragment           = &fs;
+        pd.multisample.count  = 1;
+        pd.multisample.mask   = ~0u;
+        opaqueDownPipe = wgpuDeviceCreateRenderPipeline(device, &pd);
+        if (opaqueDownPipe is null) fatal("Failed to create opaque downsample pipeline");
+    }
 
-            WGPUBindGroupLayoutDescriptor bgld;
-            bgld.entryCount = 1;
-            bgld.entries = &bgle;
-            depthCopyBGL = wgpuDeviceCreateBindGroupLayout(device, &bgld);
+    private void ensureDepthCopyPipe() nothrow @nogc @trusted {
+        if (depthCopyPipe !is null) return;
+        auto zc = profileZone!"renderer.create.opaqueSnapshot"();
+        WGPUBindGroupLayoutEntry bgle;
+        bgle.binding = 0;
+        bgle.visibility = WGPUShaderStage.fragment;
+        bgle.texture.sampleType = WGPUTextureSampleType.depth;
+        bgle.texture.viewDimension = WGPUTextureViewDimension.dim2D;
 
-            WGPUPipelineLayoutDescriptor pld;
-            pld.bindGroupLayoutCount = 1;
-            pld.bindGroupLayouts = &depthCopyBGL;
-            depthCopyPL = wgpuDeviceCreatePipelineLayout(device, &pld);
+        WGPUBindGroupLayoutDescriptor bgld;
+        bgld.entryCount = 1;
+        bgld.entries = &bgle;
+        depthCopyBGL = wgpuDeviceCreateBindGroupLayout(device, &bgld);
 
-            static immutable string depthCopySrc = depthCopyShaderSource;
-            depthCopySM = createShaderModule(device, depthCopySrc);
-            if (depthCopySM is null) fatal("Failed to compile depth_copy.wgsl");
+        WGPUPipelineLayoutDescriptor pld;
+        pld.bindGroupLayoutCount = 1;
+        pld.bindGroupLayouts = &depthCopyBGL;
+        depthCopyPL = wgpuDeviceCreatePipelineLayout(device, &pld);
 
-            WGPUFragmentState fs;
-            fs.module_ = depthCopySM;
-            fs.entryPoint = wgpuStringView("fs_main");
-            fs.targetCount = 0;
-            fs.targets = null;
+        static immutable string depthCopySrc = depthCopyShaderSource;
+        depthCopySM = createShaderModule(device, depthCopySrc);
+        if (depthCopySM is null) fatal("Failed to compile depth_copy.wgsl");
 
-            WGPUDepthStencilState ds;
-            ds.format = WGPUTextureFormat.depth32Float;
-            ds.depthWriteEnabled = WGPUOptionalBool.true_;
-            ds.depthCompare = WGPUCompareFunction.always;
+        WGPUFragmentState fs;
+        fs.module_ = depthCopySM;
+        fs.entryPoint = wgpuStringView("fs_main");
+        fs.targetCount = 0;
+        fs.targets = null;
 
-            WGPURenderPipelineDescriptor pd;
-            pd.layout = depthCopyPL;
-            pd.vertex.module_ = depthCopySM;
-            pd.vertex.entryPoint = wgpuStringView("vs_main");
-            pd.primitive.topology = WGPUPrimitiveTopology.triangleList;
-            pd.primitive.frontFace = WGPUFrontFace.ccw;
-            pd.primitive.cullMode = WGPUCullMode.none;
-            pd.depthStencil = &ds;
-            pd.fragment = &fs;
-            pd.multisample.count = 1;
-            pd.multisample.mask = ~0u;
-            depthCopyPipe = wgpuDeviceCreateRenderPipeline(device, &pd);
-            if (depthCopyPipe is null) fatal("Failed to create depth copy pipeline");
-        }
+        WGPUDepthStencilState ds;
+        ds.format = WGPUTextureFormat.depth32Float;
+        ds.depthWriteEnabled = WGPUOptionalBool.true_;
+        ds.depthCompare = WGPUCompareFunction.always;
+
+        WGPURenderPipelineDescriptor pd;
+        pd.layout = depthCopyPL;
+        pd.vertex.module_ = depthCopySM;
+        pd.vertex.entryPoint = wgpuStringView("vs_main");
+        pd.primitive.topology = WGPUPrimitiveTopology.triangleList;
+        pd.primitive.frontFace = WGPUFrontFace.ccw;
+        pd.primitive.cullMode = WGPUCullMode.none;
+        pd.depthStencil = &ds;
+        pd.fragment = &fs;
+        pd.multisample.count = 1;
+        pd.multisample.mask = ~0u;
+        depthCopyPipe = wgpuDeviceCreateRenderPipeline(device, &pd);
+        if (depthCopyPipe is null) fatal("Failed to create depth copy pipeline");
+    }
+
+    private void finalizeOpaqueSnapshotTargets() nothrow @nogc @trusted {
         snapshotActive = true;
         if (opaqueColorTex is null && rtW > 0 && rtH > 0) {
             createSnapshotTargets(rtW, rtH);
         }
+    }
+
+    private void ensureOpaqueSnapshot() nothrow @nogc @trusted {
+        if (opaqueDownPipe !is null && depthCopyPipe !is null && snapshotActive) return;
+        ensureOpaqueDownPipe();
+        ensureDepthCopyPipe();
+        finalizeOpaqueSnapshotTargets();
     }
 
     /// Snapshot the current opaque HDR color and depth buffers for subsequent

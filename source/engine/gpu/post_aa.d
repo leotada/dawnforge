@@ -132,22 +132,40 @@ struct PostAa {
     /// Build the pipelines a later frame uses with these choices: which AA filter runs
     /// and whether sharpening follows it (the filter then writes the LDR format).
     package(engine) void prewarm(bool fxaaQualityOn, bool smaaOn, bool cmaa2On, bool sharpen) nothrow @nogc {
+        while (!prewarmStep(fxaaQualityOn, smaaOn, cmaa2On, sharpen)) {}
+    }
+
+    package(engine) uint prewarmRemaining(bool fxaaQualityOn, bool smaaOn, bool cmaa2On, bool sharpen) const nothrow @nogc {
+        if (device is null) return 0;
+        immutable slot = sharpen ? 1 : 0;
+        uint rem = 0;
+        if (fxaaQualityOn && fxaaHq.pipe[slot] is null) rem++;
+        if (smaaOn) rem += smaaPass.prewarmRemaining(!sharpen);
+        if (cmaa2On) rem += cmaa2Pass.prewarmRemaining();
+        if (sharpen && cas.pipe[0] is null) rem++;
+        return rem;
+    }
+
+    package(engine) bool prewarmStep(bool fxaaQualityOn, bool smaaOn, bool cmaa2On, bool sharpen) nothrow @nogc {
+        if (device is null) return true;
         immutable fmt = sharpen ? WGPUTextureFormat.rgba8Unorm : surfaceFormat;
         immutable slot = sharpen ? 1 : 0;
-        if (fxaaQualityOn && !fxaaHq.ensure(device, pl, fxaaHqShaderSource, fmt, slot))
-            fatal("Failed to create AA pipeline");
-        if (smaaOn) smaaPass.prewarm(!sharpen, fmt);
-        if (cmaa2On) cmaa2Pass.prewarm();
-        if (sharpen && !cas.ensure(device, pl, casShaderSource, surfaceFormat, 0))
-            fatal("Failed to create AA pipeline");
+        if (fxaaQualityOn && fxaaHq.pipe[slot] is null) {
+            if (!fxaaHq.ensure(device, pl, fxaaHqShaderSource, fmt, slot))
+                fatal("Failed to create AA pipeline");
+        } else if (smaaOn && !smaaPass.prewarmed(!sharpen)) {
+            smaaPass.prewarmStep(!sharpen, fmt);
+        } else if (cmaa2On && !cmaa2Pass.prewarmed()) {
+            cmaa2Pass.prewarmStep();
+        } else if (sharpen && cas.pipe[0] is null) {
+            if (!cas.ensure(device, pl, casShaderSource, surfaceFormat, 0))
+                fatal("Failed to create AA pipeline");
+        }
+        return prewarmRemaining(fxaaQualityOn, smaaOn, cmaa2On, sharpen) == 0;
     }
 
     package(engine) bool prewarmed(bool fxaaQualityOn, bool smaaOn, bool cmaa2On, bool sharpen) const nothrow @nogc {
-        immutable slot = sharpen ? 1 : 0;
-        return (!fxaaQualityOn || fxaaHq.pipe[slot] !is null)
-            && (!smaaOn || smaaPass.prewarmed(!sharpen))
-            && (!cmaa2On || cmaa2Pass.prewarmed())
-            && (!sharpen || cas.pipe[0] !is null);
+        return prewarmRemaining(fxaaQualityOn, smaaOn, cmaa2On, sharpen) == 0;
     }
 
     /// Drop everything sized after the target (resize).

@@ -36,7 +36,7 @@ import std.math : abs, PI;
 
 import bindings.wgpu;
 import engine.core.log;
-import engine.gpu.context : GpuContext;
+import engine.gpu.context : GpuContext, pumpGpuHeartbeat;
 import engine.gpu.shader  : createShaderModule;
 import engine.gpu.pipeline : FRAME_UNIFORMS_SIZE, TexInstanceData;
 import engine.gpu.shaders : shadowDepthMaskShaderSource, shadowDepthShaderSource,
@@ -525,7 +525,7 @@ TexShadowPipeline createTexShadowPipeline(WGPUDevice device, WGPUBindGroupLayout
         auto pipe = createTexShadowDrawPipeline(device, layout, mod, vStride, vAttrs[0 .. vAttrCount],
                                                 doubleSided, false);
         if (pipe is null) fatal("Tex shadow pipeline creation failed");
-        return pipe;
+        pumpGpuHeartbeat(); return pipe;
     }
 
     r.pipe32Back = buildPipe(r.pipelineLayout, r.shaderModule, 32, vertexAttrs.ptr, 3, false);

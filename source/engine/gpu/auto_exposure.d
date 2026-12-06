@@ -123,11 +123,33 @@ struct AutoExposurePass {
     }
 
     /// Build the compute pipelines now instead of on the first `run`.
-    package(engine) void prewarm() nothrow @nogc { ensurePipelines(); }
+    package(engine) void prewarm() nothrow @nogc {
+        while (!prewarmStep()) {}
+    }
 
-    package(engine) bool prewarmed() const nothrow @nogc { return sm !is null; }
+    package(engine) uint prewarmRemaining() const nothrow @nogc {
+        if (device is null) return 0;
+        return (histogramPipe is null ? 1u : 0u) + (resolvePipe is null ? 1u : 0u);
+    }
 
-    private void ensurePipelines() nothrow @nogc @trusted {
+    package(engine) bool prewarmStep() nothrow @nogc @trusted {
+        if (device is null) return true;
+        ensureSharedResources();
+        if (histogramPipe is null) {
+            histogramPipe = makePipe("cs_histogram");
+        } else if (resolvePipe is null) {
+            resolvePipe = makePipe("cs_resolve");
+        }
+        return prewarmRemaining() == 0;
+    }
+
+    package(engine) bool prewarmed() const nothrow @nogc { return prewarmRemaining() == 0; }
+
+    private void ensurePipelines() nothrow @nogc {
+        prewarm();
+    }
+
+    private void ensureSharedResources() nothrow @nogc @trusted {
         if (sm !is null) return;
         sm = createShaderModule(device, autoExposureShaderSource, "auto_exposure");
         if (sm is null) fatal("Failed to create the auto exposure shader module");
@@ -154,8 +176,6 @@ struct AutoExposurePass {
         pd.bindGroupLayoutCount = 1;
         pd.bindGroupLayouts = &bgl;
         pl = wgpuDeviceCreatePipelineLayout(device, &pd);
-        histogramPipe = makePipe("cs_histogram");
-        resolvePipe = makePipe("cs_resolve");
     }
 
     private WGPUComputePipeline makePipe(string entry) nothrow @nogc @trusted {

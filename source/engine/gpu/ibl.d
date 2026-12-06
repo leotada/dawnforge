@@ -6,7 +6,7 @@ import std.math : cos, sin, sqrt, PI, abs, pow;
 
 import bindings.wgpu;
 import engine.core.log;
-import engine.gpu.context : GpuContext;
+import engine.gpu.context : GpuContext, pumpGpuHeartbeat;
 import engine.math.vec : Vec3;
 
 @safe:
@@ -58,6 +58,7 @@ struct IblEnvironment {
         env.irradianceTex = createCubeTexture(device, IBL_IRRADIANCE_SIZE, 1);
         uploadCubeFaces(queue, env.irradianceTex, irrFaces, IBL_IRRADIANCE_SIZE, 0);
         env.irradianceView = createCubeView(env.irradianceTex, 0, 1);
+        pumpGpuHeartbeat();
 
         // --- Specular mips ---
         env.specularTex = createCubeTexture(device, IBL_ENV_SIZE, IBL_SPECULAR_MIPS);
@@ -67,6 +68,7 @@ struct IblEnvironment {
                 : cast(float) mip / cast(float)(IBL_SPECULAR_MIPS - 1);
             auto faces = prefilterSpecular(envFaces, IBL_ENV_SIZE, size, roughness);
             uploadCubeFaces(queue, env.specularTex, faces, size, mip);
+            pumpGpuHeartbeat();
         }
         env.specularView = createCubeView(env.specularTex, 0, IBL_SPECULAR_MIPS);
 

@@ -7,6 +7,7 @@ import std.math : floor, log, sqrt;
 
 import bindings.wgpu;
 import engine.core.log;
+import engine.gpu.context : pumpGpuHeartbeat;
 import engine.core.pod : isPod;
 import engine.gpu.buffer;
 import engine.gpu.shader : createShaderModule, isValidUniformStruct;
@@ -329,6 +330,7 @@ struct ClusteredLightCuller {
         }
 
         c.resetPipe = makePipe("cs_reset");
+        pumpGpuHeartbeat();
         c.cullPipe = makePipe("cs_cull");
         info("ClusteredLightCuller ready (grid=", CLUSTER_GRID_X, "x", CLUSTER_GRID_Y, "x",
              CLUSTER_GRID_Z, ", ", CLUSTER_COUNT, " clusters)");

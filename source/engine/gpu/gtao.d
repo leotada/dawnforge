@@ -194,12 +194,37 @@ struct GtaoPass {
 
     /// Build the pipelines now instead of on the first `run` (loading screens).
     package(engine) void prewarm() nothrow @nogc {
-        if (device !is null) ensurePipelines();
+        if (device is null) return;
+        while (!prewarmStep()) {}
     }
 
-    package(engine) bool prewarmed() const nothrow @nogc { return sm !is null; }
+    package(engine) uint prewarmRemaining() const nothrow @nogc {
+        if (device is null) return 0;
+        uint rem = 0;
+        foreach (p; pipes)
+            if (p is null) rem++;
+        return rem;
+    }
 
-    private void ensurePipelines() nothrow @nogc @trusted {
+    package(engine) bool prewarmStep() nothrow @nogc @trusted {
+        if (device is null) return true;
+        ensureSharedResources();
+        foreach (k; 0 .. pipes.length) {
+            if (pipes[k] is null) {
+                buildPipe(k);
+                break;
+            }
+        }
+        return prewarmRemaining() == 0;
+    }
+
+    package(engine) bool prewarmed() const nothrow @nogc { return prewarmRemaining() == 0; }
+
+    private void ensurePipelines() nothrow @nogc {
+        prewarm();
+    }
+
+    private void ensureSharedResources() nothrow @nogc @trusted {
         if (sm !is null) return;
         auto zc = profileZone!"gtao.create.pipeline"();
         sm = createShaderModule(device, gtaoShaderSource);
@@ -231,45 +256,48 @@ struct GtaoPass {
         ubo = wgpuDeviceCreateBuffer(device, &bd);
         dummyLin = createRT(device, 1, 1, LIN_FORMAT);
         dummyAo = createRT(device, 1, 1, AO_FORMAT);
+    }
+
+    private void buildPipe(size_t k) nothrow @nogc @trusted {
+        if (pipes[k] !is null) return;
+        auto zc = profileZone!"gtao.create.pipeline"();
         static immutable string[AoPipe.max + 1] entries = ["fs_linearize", "fs_downsample", "fs_ao", "fs_blur_x",
             "fs_blur_y", "fs_composite_alpha", "fs_composite_color"];
-        foreach (k; 0 .. pipes.length) {
-            WGPUBlendState blend;
-            WGPUColorTargetState ct;
-            ct.format = k <= AoPipe.downsample ? LIN_FORMAT : AO_FORMAT;
-            ct.writeMask = WGPUColorWriteMask.all;
-            if (k >= AoPipe.compositeAlpha) {
-                import engine.gpu.post : SCENE_COLOR_FORMAT;
-                ct.format = SCENE_COLOR_FORMAT;
-                ct.blend = &blend;
-                blend.color.operation = WGPUBlendOperation.add;
-                blend.color.srcFactor = WGPUBlendFactor.zero;
-                blend.alpha.operation = WGPUBlendOperation.add;
-                blend.alpha.srcFactor = WGPUBlendFactor.one;
-                if (k == AoPipe.compositeAlpha) {
-                    // a = ao + a * (1 - ao)
-                    blend.color.dstFactor = WGPUBlendFactor.one;
-                    blend.alpha.dstFactor = WGPUBlendFactor.oneMinusSrcAlpha;
-                } else {
-                    // color *= a; a = 1
-                    blend.color.dstFactor = WGPUBlendFactor.dstAlpha;
-                    blend.alpha.dstFactor = WGPUBlendFactor.zero;
-                }
+        WGPUBlendState blend;
+        WGPUColorTargetState ct;
+        ct.format = k <= AoPipe.downsample ? LIN_FORMAT : AO_FORMAT;
+        ct.writeMask = WGPUColorWriteMask.all;
+        if (k >= AoPipe.compositeAlpha) {
+            import engine.gpu.post : SCENE_COLOR_FORMAT;
+            ct.format = SCENE_COLOR_FORMAT;
+            ct.blend = &blend;
+            blend.color.operation = WGPUBlendOperation.add;
+            blend.color.srcFactor = WGPUBlendFactor.zero;
+            blend.alpha.operation = WGPUBlendOperation.add;
+            blend.alpha.srcFactor = WGPUBlendFactor.one;
+            if (k == AoPipe.compositeAlpha) {
+                // a = ao + a * (1 - ao)
+                blend.color.dstFactor = WGPUBlendFactor.one;
+                blend.alpha.dstFactor = WGPUBlendFactor.oneMinusSrcAlpha;
+            } else {
+                // color *= a; a = 1
+                blend.color.dstFactor = WGPUBlendFactor.dstAlpha;
+                blend.alpha.dstFactor = WGPUBlendFactor.zero;
             }
-            WGPUFragmentState fs;
-            fs.module_ = sm;
-            fs.entryPoint = wgpuStringView(entries[k].ptr);
-            fs.targetCount = 1;
-            fs.targets = &ct;
-            WGPURenderPipelineDescriptor desc;
-            desc.layout = pl;
-            desc.vertex.module_ = sm;
-            desc.vertex.entryPoint = wgpuStringView("vs_main");
-            desc.fragment = &fs;
-            desc.primitive.topology = WGPUPrimitiveTopology.triangleList;
-            pipes[k] = wgpuDeviceCreateRenderPipeline(device, &desc);
-            if (pipes[k] is null) fatal("Failed to create a GTAO pipeline");
         }
+        WGPUFragmentState fs;
+        fs.module_ = sm;
+        fs.entryPoint = wgpuStringView(entries[k].ptr);
+        fs.targetCount = 1;
+        fs.targets = &ct;
+        WGPURenderPipelineDescriptor desc;
+        desc.layout = pl;
+        desc.vertex.module_ = sm;
+        desc.vertex.entryPoint = wgpuStringView("vs_main");
+        desc.fragment = &fs;
+        desc.primitive.topology = WGPUPrimitiveTopology.triangleList;
+        pipes[k] = wgpuDeviceCreateRenderPipeline(device, &desc);
+        if (pipes[k] is null) fatal("Failed to create a GTAO pipeline");
     }
 
     private void ensureTargets(WGPUTextureView depth, uint w, uint h, uint div) nothrow @nogc @trusted {
