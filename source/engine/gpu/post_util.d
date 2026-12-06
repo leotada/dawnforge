@@ -212,3 +212,25 @@ package(engine) void swizzleCaptureRows(
     auto px = r.readCapture(cw, ch);
     assert(cw == 128 && ch == 72 && px.length == 128 * 72 * 4);
 }
+
+@("renderer: offscreen capture fallback when surface lacks copySrc")
+@trusted unittest {
+    import engine.gpu.context : GpuContext;
+    import engine.gpu.renderer : Color, Renderer;
+    GpuContext ctx;
+    GpuContext.createHeadless(ctx, 64, 64);
+    scope (exit) ctx.destroy();
+    auto r = Renderer.create(ctx);
+    scope (exit) r.destroy();
+    assert(r.surfaceSupportsCopySrc());
+    r.forceSurfaceCopySrcForTest(false);
+    assert(!r.surfaceSupportsCopySrc());
+    r.requestCapture();
+    auto f = r.beginFrame(Color(0.05, 0.15, 0.65, 1.0));
+    r.endFrame(f);
+    uint cw, ch;
+    auto px = r.readCapture(cw, ch);
+    assert(cw == 64 && ch == 64 && px.length == 64 * 64 * 4);
+    // Blue channel must dominate red channel from clear color (0.05, 0.15, 0.65)
+    assert(px[2] > px[0]);
+}

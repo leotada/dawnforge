@@ -7,7 +7,8 @@ import engine.gpu.gtao : AoSettings, GtaoPass;
 import engine.gpu.volumetric : VolumetricPass, VolumetricSettings;
 import engine.scene.camera : Camera;
 import engine.gpu.post : PostPassDesc, PostProcessor, PostSceneCamera, PostSettings, PostStage, SCENE_COLOR_FORMAT;
-import engine.gpu.post_util : clipSpan, scaledRenderExtent, swizzleCaptureRows;
+import engine.gpu.post_util : clipSpan, scaledRenderExtent;
+import engine.gpu.renderer_capture : RendererCapture;
 import engine.gpu.shader : createShaderModule;
 import engine.gpu.shaders : depthCopyShaderSource, bloomDownsampleShaderSource;
 import engine.graphics.texture : mipCount;
@@ -59,10 +60,7 @@ struct Renderer {
     private AoSettings aoSettings;
     private bool postOwned;
     private WGPUTextureFormat surfaceFormat;
-    // Frame capture (screenshots for verification): readback buffer filled during endFrame.
-    private WGPUBuffer captureBuf;
-    private uint captureStride, captureW, captureH;
-    private bool captureFilled; // the copy was recorded: the buffer holds (or will hold) a frame
+    private RendererCapture capture;
     // Lazy opt-in opaque snapshot (HDR color pyramid + depth32Float resolve for water/transmission).
     private enum uint OPAQUE_COLOR_MIPS = 5;
     private bool snapshotActive = false;
@@ -92,6 +90,7 @@ struct Renderer {
         r.queue = gpuCtx.getQueue();
         r.surface = gpuCtx.getSurface();
         r.surfaceFormat = gpuCtx.getFormat();
+        r.capture.surfaceCopySrc = gpuCtx.surfaceSupportsCopySrc();
         r.post = PostProcessor.create(gpuCtx, gpuCtx.getFormat());
         r.postOwned = true;
         r.gtao.setup(r.device, r.queue);
@@ -566,6 +565,7 @@ struct Renderer {
 
     private void releaseSceneTargets() nothrow @nogc @trusted {
         releaseSnapshotTargets();
+        capture.releaseTarget();
         if (headlessTargetView !is null) { wgpuTextureViewRelease(headlessTargetView); headlessTargetView = null; }
         if (headlessTarget !is null)     { wgpuTextureRelease(headlessTarget); headlessTarget = null; }
         if (depthView !is null)          { wgpuTextureViewRelease(depthView); depthView = null; }
@@ -668,6 +668,17 @@ struct Renderer {
             frame.view = targetView;
         }
 
+        frame.captureTargetActive = false;
+        if (capture.needsOffscreenTarget()) {
+            if (capture.ensureTarget(device, outW, outH, surfaceFormat)) {
+                targetView = capture.captureTargetView;
+                frame.captureTargetActive = true;
+            } else {
+                warn("frame capture: offscreen capture target creation failed; skipping capture");
+                capture.dropPendingBuffer();
+            }
+        }
+
         immutable bool useUiRT = post.hasActiveAfterUiPasses();
         WGPUTextureView uiDst = useUiRT ? post.ensureUiTargetView() : targetView;
         if (uiDst is null) uiDst = targetView;
@@ -709,10 +720,13 @@ struct Renderer {
         wgpuRenderPassEncoderRelease(frame.pass);
 
         if (post.hasActiveAfterUiPasses()) {
-            post.executeAfterUi(frame.encoder, frame.view, depthView);
+            post.executeAfterUi(frame.encoder, frame.captureTargetActive ? capture.captureTargetView : frame.view, depthView);
         }
 
-        if (captureBuf !is null && frame.texture !is null) encodeCapture(frame);
+        capture.encode(device, frame.encoder, surface, frame.texture, frame.captureTargetActive, outW, outH);
+        if (frame.captureTargetActive && frame.view !is null) {
+            post.blitToSurface(frame.encoder, capture.captureTargetView, frame.view);
+        }
         gpuProfilerResolve(frame.encoder);
         {
             // Material surface parameters changed this frame: one queue write per chunk.
@@ -753,106 +767,20 @@ struct Renderer {
     /// Asks for the next presented frame to be copied into a readback buffer. Fetch it with
     /// `readCapture` after `endFrame`. Not for the frame path (allocates a GPU buffer).
     void requestCapture() nothrow @nogc @trusted {
-        if (captureBuf !is null || outW == 0 || outH == 0) return;
-        captureFilled = false;
-        captureW = outW;
-        captureH = outH;
-        captureStride = (captureW * 4 + 255) & ~255u; // bytesPerRow must be a multiple of 256
-        WGPUBufferDescriptor bd;
-        bd.usage = WGPUBufferUsage.copyDst | WGPUBufferUsage.mapRead;
-        bd.size = cast(ulong) captureStride * captureH;
-        captureBuf = wgpuDeviceCreateBuffer(device, &bd);
+        capture.request(device, outW, outH);
     }
 
     /// True when a requested capture was recorded by `endFrame` and can be read. A frame that could not be presented
     /// leaves the request pending for the next one.
-    bool captureReady() const nothrow @nogc { return captureBuf !is null && captureFilled; }
+    bool captureReady() const nothrow @nogc { return capture.ready(); }
 
-    private void encodeCapture(ref FrameContext frame) nothrow @nogc @trusted {
-        if (captureFilled) return; // not read yet
-        if (captureW != outW || captureH != outH) { // resized since the request
-            wgpuBufferRelease(captureBuf);
-            captureBuf = null;
-            requestCapture();
-            if (captureBuf is null) return;
-        }
-        captureFilled = true;
-        WGPUImageCopyTexture src;
-        src.texture = frame.texture;
-        WGPUImageCopyBuffer dst;
-        dst.buffer = captureBuf;
-        dst.layout.bytesPerRow = captureStride;
-        dst.layout.rowsPerImage = captureH;
-        immutable size = WGPUExtent3D(captureW, captureH, 1);
-        wgpuCommandEncoderCopyTextureToBuffer(frame.encoder, &src, &dst, &size);
-    }
+    /// True when the attached surface (or headless target) supports direct `copySrc` readback.
+    bool surfaceSupportsCopySrc() const nothrow @nogc { return capture.surfaceCopySrc; }
 
-    /// Returns the captured frame as tightly packed RGBA8 (empty if none was requested or the
-    /// format is not 8-bit BGRA/RGBA), then releases the readback buffer. Blocks until the GPU is done.
-    private bool mapCaptureBuffer(
-        out const(ubyte)* mappedPtr,
-        out bool isBgra,
-        out uint w,
-        out uint h,
-        out uint stride
-    ) nothrow @nogc @trusted {
-        if (captureBuf is null) return false;
-        static struct Wait { bool done; bool ok; }
-        Wait waitState;
-        static extern(C) void onMapped(WGPUMapAsyncStatus status, WGPUStringView, void* u1, void*) nothrow @nogc {
-            auto p = cast(Wait*) u1;
-            p.ok = status == WGPUMapAsyncStatus.success;
-            p.done = true;
-        }
-        WGPUBufferMapCallbackInfo cb;
-        cb.mode = WGPUCallbackMode.allowProcessEvents;
-        cb.callback = &onMapped;
-        cb.userdata1 = &waitState;
-        wgpuBufferMapAsync(captureBuf, WGPUMapMode.read, 0, cast(size_t) captureStride * captureH, cb);
-        foreach (_; 0 .. 1000) {
-            wgpuDevicePoll(device, WGPU_TRUE, null);
-            if (waitState.done) break;
-        }
-        if (!waitState.ok) return false;
-
-        immutable bool bgra = surfaceFormat == WGPUTextureFormat.bgra8Unorm
-                           || surfaceFormat == WGPUTextureFormat.bgra8UnormSrgb;
-        immutable bool rgba = surfaceFormat == WGPUTextureFormat.rgba8Unorm
-                           || surfaceFormat == WGPUTextureFormat.rgba8UnormSrgb;
-        if (!bgra && !rgba) {
-            wgpuBufferUnmap(captureBuf);
-            return false;
-        }
-        mappedPtr = cast(const(ubyte)*) wgpuBufferGetConstMappedRange(
-            captureBuf, 0, cast(size_t) captureStride * captureH
-        );
-        if (mappedPtr is null) {
-            wgpuBufferUnmap(captureBuf);
-            return false;
-        }
-        isBgra = bgra;
-        w = captureW;
-        h = captureH;
-        stride = captureStride;
-        return true;
-    }
+    package(engine) void forceSurfaceCopySrcForTest(bool v) nothrow @nogc { capture.surfaceCopySrc = v; }
 
     ubyte[] readCapture(out uint width, out uint height) @trusted {
-        if (!captureReady()) return null;
-        scope(exit) { captureFilled = false; wgpuBufferRelease(captureBuf); captureBuf = null; }
-        const(ubyte)* src = null;
-        bool bgra = false;
-        uint cw = 0, ch = 0, stride = 0;
-        if (!mapCaptureBuffer(src, bgra, cw, ch, stride)) {
-            warn("frame capture: map or format check failed");
-            return null;
-        }
-        scope(exit) wgpuBufferUnmap(captureBuf);
-        auto outPx = new ubyte[cw * ch * 4];
-        swizzleCaptureRows(src, outPx.ptr, cw, ch, stride, bgra);
-        width = cw;
-        height = ch;
-        return outPx;
+        return capture.read(device, surfaceFormat, width, height);
     }
 
     /// `@nogc` frame-capture sink using C-heap temporary storage (used by `App.saveScreenshot`).
@@ -860,24 +788,7 @@ struct Renderer {
         scope void function(const(ubyte)* rgba, uint w, uint h, void* user) nothrow @nogc sink,
         void* user
     ) nothrow @nogc @trusted {
-        import core.stdc.stdlib : malloc, free;
-        if (!captureReady() || sink is null) return false;
-        scope(exit) { captureFilled = false; wgpuBufferRelease(captureBuf); captureBuf = null; }
-
-        const(ubyte)* src = null;
-        bool bgra = false;
-        uint cw = 0, ch = 0, stride = 0;
-        if (!mapCaptureBuffer(src, bgra, cw, ch, stride)) return false;
-        scope(exit) wgpuBufferUnmap(captureBuf);
-
-        immutable size_t total = cast(size_t) cw * ch * 4;
-        auto rgbaBuf = cast(ubyte*) malloc(total);
-        if (rgbaBuf is null) return false;
-        scope(exit) free(rgbaBuf);
-
-        swizzleCaptureRows(src, rgbaBuf, cw, ch, stride, bgra);
-        sink(rgbaBuf, cw, ch, user);
-        return true;
+        return capture.consumeWith(device, surfaceFormat, sink, user);
     }
 
     void resize(uint w, uint h) nothrow @nogc {
@@ -904,7 +815,7 @@ struct Renderer {
 
     void destroy() nothrow @nogc @trusted {
         gpuProfilerDestroy();
-        if (captureBuf !is null) { wgpuBufferRelease(captureBuf); captureBuf = null; }
+        capture.destroy();
         releaseSceneTargets();
         if (opaqueDownPipe !is null)    { wgpuRenderPipelineRelease(opaqueDownPipe); opaqueDownPipe = null; }
         if (opaqueDownPL !is null)      { wgpuPipelineLayoutRelease(opaqueDownPL); opaqueDownPL = null; }
@@ -935,6 +846,7 @@ struct FrameContext {
     WGPUTextureView        sceneDepthView;
     bool                   valid = false;
     bool                   postResolved = false;
+    bool                   captureTargetActive = false;
     /// Last `setViewport` rectangle, re-applied by `resumeScenePass`.
     private bool           hasViewport = false;
     private float[4]       viewportRect;
