@@ -713,8 +713,8 @@ Pipeline3D createTexturedPipeline3D(WGPUDevice device, WGPUTextureFormat surface
         fatal("Failed to create textured 3D skinned shader module");
     result.pipelineSkinned = createSkinnedTexturedDrawPipeline(
         device, result.shaderModuleSkinned, result.skinnedPipelineLayout, surfaceFormat);
-    if (result.pipelineSkinned is null)
-        fatal("Failed to create textured 3D skinned render pipeline");
+    if (result.pipelineSkinned is null) fatal("Failed to create textured 3D skinned render pipeline");
+    pumpGpuHeartbeat();
 
     info("Textured 3D PBR pipeline created (frame + material + IBL + skin)");
     return result;
@@ -898,8 +898,7 @@ SurfacePipelines createSurfacePipelines(ref Pipeline3D base, WGPUDevice device, 
     result.shaderModule = createShaderModule(device, wgsl, "custom_surface");
     result.shaderModuleTangent = createShaderModule(device, wgslTangent, "custom_surface_tangent");
     if (result.shaderModule !is null) { result.pipeline = createTexturedDrawPipeline(device, result.shaderModule, base.pipelineLayout, surfaceFormat, 32, false); pumpGpuHeartbeat(); }
-    if (result.shaderModuleTangent !is null)
-        result.pipelineTangent = createTexturedDrawPipeline(device, result.shaderModuleTangent, base.pipelineLayout, surfaceFormat, 48, true);
+    if (result.shaderModuleTangent !is null) { result.pipelineTangent = createTexturedDrawPipeline(device, result.shaderModuleTangent, base.pipelineLayout, surfaceFormat, 48, true); pumpGpuHeartbeat(); }
     if (!result.valid) result.release();
     return result;
 }

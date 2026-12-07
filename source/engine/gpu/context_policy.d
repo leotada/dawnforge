@@ -141,9 +141,9 @@ size_t backendFallbackOrder(scope const(WGPUBackendType)[] preferred, GpuPlatfor
             push(WGPUBackendType.undefined);
             break;
         case GpuPlatform.windowsNative:
+            push(WGPUBackendType.vulkan);
             push(WGPUBackendType.d3d12);
             push(WGPUBackendType.openGL);
-            push(WGPUBackendType.vulkan);
             push(WGPUBackendType.undefined);
             break;
         case GpuPlatform.windowsWine:
@@ -352,6 +352,23 @@ void setGpuHeartbeat(GpuHeartbeatHook hook, uint minIntervalMs = 50) nothrow @no
     g_heartbeatHook = hook;
     g_heartbeatIntervalUs = cast(long) minIntervalMs * 1000L;
     g_hasLastHeartbeat = false;
+    if (hook is null) {
+        wgpuCreateRenderPipelineHook = null;
+        wgpuCreateComputePipelineHook = null;
+    }
+}
+
+/// True when a thread-local GPU initialization heartbeat hook is currently registered.
+bool hasGpuHeartbeat() nothrow @nogc {
+    return g_heartbeatHook !is null;
+}
+
+/// True when `backend` allows blocking pipeline creation on a worker thread while the
+/// main thread pumps OS window events (OpenGL/OpenGL ES/WebGPU remain main-thread only).
+bool supportsOffloadedPipelineCreation(WGPUBackendType backend) pure nothrow @nogc {
+    return backend == WGPUBackendType.vulkan
+        || backend == WGPUBackendType.d3d12
+        || backend == WGPUBackendType.metal;
 }
 
 /// Pump the registered heartbeat hook if at least `minIntervalMs` has elapsed (or `force` is true).
@@ -373,8 +390,8 @@ unittest {
     assert(ord[0] == WGPUBackendType.vulkan && ord[1] == WGPUBackendType.openGL && ord[2] == WGPUBackendType.undefined);
 
     assert(backendFallbackOrder(WGPUBackendType.undefined, GpuPlatform.windowsNative, ord) == 4);
-    assert(ord[0] == WGPUBackendType.d3d12 && ord[1] == WGPUBackendType.openGL
-        && ord[2] == WGPUBackendType.vulkan && ord[3] == WGPUBackendType.undefined);
+    assert(ord[0] == WGPUBackendType.vulkan && ord[1] == WGPUBackendType.d3d12
+        && ord[2] == WGPUBackendType.openGL && ord[3] == WGPUBackendType.undefined);
 
     assert(backendFallbackOrder(WGPUBackendType.undefined, GpuPlatform.windowsWine, ord) == 4);
     assert(ord[0] == WGPUBackendType.vulkan && ord[1] == WGPUBackendType.d3d12);
@@ -389,7 +406,14 @@ unittest {
     assert(ord[0] == WGPUBackendType.undefined);
 
     assert(backendFallbackOrder(WGPUBackendType.openGL, GpuPlatform.windowsNative, ord) == 4);
-    assert(ord[0] == WGPUBackendType.openGL && ord[1] == WGPUBackendType.d3d12);
+    assert(ord[0] == WGPUBackendType.openGL && ord[1] == WGPUBackendType.vulkan);
+
+    assert(supportsOffloadedPipelineCreation(WGPUBackendType.vulkan));
+    assert(supportsOffloadedPipelineCreation(WGPUBackendType.d3d12));
+    assert(supportsOffloadedPipelineCreation(WGPUBackendType.metal));
+    assert(!supportsOffloadedPipelineCreation(WGPUBackendType.openGL));
+    assert(!supportsOffloadedPipelineCreation(WGPUBackendType.openGLES));
+    assert(!supportsOffloadedPipelineCreation(WGPUBackendType.undefined));
 
     WGPUBackendType[MAX_BACKEND_CANDIDATES] parsed;
     assert(parseBackendList("dx12, gl, vulkan, gl", parsed) == 3);

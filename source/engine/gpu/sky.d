@@ -9,6 +9,7 @@ module engine.gpu.sky;
 
 import bindings.wgpu;
 import engine.core.log;
+import engine.gpu.context : pumpGpuHeartbeat;
 import engine.gpu.renderer : FrameContext, Renderer;
 import engine.gpu.shader : createShaderModule;
 import engine.gpu.shaders : skyShaderSource;
@@ -57,6 +58,7 @@ struct SkyRenderer {
         pd.depthStencil = &depth;
         r.pipeline = wgpuDeviceCreateRenderPipeline(device, &pd);
         if (r.pipeline is null) fatal("Sky pipeline creation failed");
+        pumpGpuHeartbeat();
         return r;
     }
 

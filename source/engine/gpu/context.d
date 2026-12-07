@@ -4,6 +4,7 @@ module engine.gpu.context;
 
 import bindings.wgpu;
 public import engine.gpu.context_policy;
+import engine.gpu.pipeline_offload : setGpuPipelineOffload;
 import engine.core.pod : isPod;
 import engine.platform.window : NativeSurfaceInfo, NativeSurfaceBackend;
 import engine.core.log;
@@ -465,6 +466,7 @@ struct GpuContext {
             ctx.profile_ = profile;
             ctx.supports3D_ = hasLimits && meetsRenderProfileLimits(adapterLimits, RenderProfile.render3D);
             ctx.timestamps = tsSupported;
+            setGpuPipelineOffload(!headless && hasGpuHeartbeat() && supportsOffloadedPipelineCreation(ctx.info_.backend));
 
             if (i > 0)
                 warn("WGPU fallback succeeded with ", candInfo.backendName(), " (", candInfo.device(), ")");
@@ -563,6 +565,7 @@ struct GpuContext {
 
     void destroy() @trusted {
         if (instance is null && device is null) return;
+        if (surface !is null) setGpuPipelineOffload(false);
         if (surface !is null)  { wgpuSurfaceUnconfigure(surface); wgpuSurfaceRelease(surface); surface = null; }
         if (queue !is null)    { wgpuQueueRelease(queue); queue = null; }
         if (device !is null)   { wgpuDeviceDestroy(device); wgpuDeviceRelease(device); device = null; }

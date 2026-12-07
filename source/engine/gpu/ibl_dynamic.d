@@ -21,7 +21,7 @@ import std.math : abs;
 
 import bindings.wgpu;
 import engine.core.log;
-import engine.gpu.context : GpuContext;
+import engine.gpu.context : GpuContext, pumpGpuHeartbeat;
 import engine.gpu.ibl : brdfLutPixels, createLutTexture, IBL_ENV_SIZE, IBL_IRRADIANCE_SIZE,
     IBL_LUT_SIZE, IBL_SPECULAR_MIPS;
 import engine.gpu.shader : createShaderModule;
@@ -197,8 +197,11 @@ struct DynamicIbl {
             return p;
         }
         skyPipe = makePipe("cs_sky");
+        pumpGpuHeartbeat();
         irrPipe = makePipe("cs_irradiance");
+        pumpGpuHeartbeat();
         specPipe = makePipe("cs_specular");
+        pumpGpuHeartbeat();
 
         WGPUBufferDescriptor bd;
         bd.size = PARAMS_SIZE;

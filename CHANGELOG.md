@@ -10,14 +10,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Added
 
 - **Multiplatform GPU backend fallback, `RenderProfile`, and surface capability negotiation (`engine.gpu.context`, `engine.gpu.context_policy`, `engine.app`).**
-  - Decoupled platform policy (`GpuPlatform`: Linux `Vulkan → OpenGL → default`, Windows `DirectX 12 → OpenGL → Vulkan → default`, Wine `Vulkan → DirectX 12 → OpenGL → default`, Android `Vulkan → OpenGL ES → default`, Apple `Metal → default`, Web `default`) from end-to-end candidate probing (`adapter → surface capabilities → RenderProfile limits → device → queue → surface configure` under a validation error scope).
+  - Decoupled platform policy (`GpuPlatform`: Linux `Vulkan → OpenGL → default`, Windows `Vulkan → DirectX 12 → OpenGL → default`, Wine `Vulkan → DirectX 12 → OpenGL → default`, Android `Vulkan → OpenGL ES → default`, Apple `Metal → default`, Web `default`) from end-to-end candidate probing (`adapter → surface capabilities → RenderProfile limits → device → queue → surface configure` under a validation error scope).
   - Added `RenderProfile` (`render3D` default vs `render2D`) to `GpuContext.create` / `createHeadless` and `App.create` / `createHeadless` (`render3D` validates `maxSampledTexturesPerShaderStage >= 25`, `maxStorageBuffersPerShaderStage >= 7`, `maxComputeInvocationsPerWorkgroup >= 64`, `maxBindGroups >= 4`, `maxVertexBuffers >= 3`).
   - Added `DAWNFORGE_WGPU_BACKEND` (single backend or comma-separated priority list) with `WGPU_BACKEND` fallback, uncaptured-error and device-lost callbacks, and `0×0` minimized resize guards.
 - **Lazy offscreen screenshot capture fallback (`engine.gpu.renderer`, `engine.gpu.renderer_capture`, `engine.gpu.post`).**
   - `GpuContext.configureSurface()` negotiates `usage` and `alphaMode` from `WGPUSurfaceCapabilities`, avoiding `wgpuSurfaceConfigure` panics when a surface (e.g. OpenGL) does not support `WGPUTextureUsage.copySrc`.
   - When `surfaceSupportsCopySrc()` is false, `Renderer` lazily renders capture frames to an offscreen `copySrc` target and blits to the swapchain (`PostProcessor.blitToSurface`).
-- **Slow-CPU/APU responsiveness & fine-grained `PipelineWarmup` (`bindings.sdl3`, `engine.gpu.*`, `engine.terrain.renderer`, `engine.scene.pipeline_warmup`).**
-  - Added `SDL_PumpEvents` and a throttled `setGpuHeartbeat` / `pumpGpuHeartbeat` hook registered by `App.create` across GPU initialization, shader/pipeline creation, IBL prefiltering, and `PipelineWarmup`.
+- **Slow-CPU/APU responsiveness & fine-grained `PipelineWarmup` (`bindings.sdl3`, `bindings.wgpu`, `engine.gpu.*`, `engine.terrain.renderer`, `engine.scene.pipeline_warmup`).**
+  - Added `SDL_PumpEvents` and a throttled `setGpuHeartbeat` / `pumpGpuHeartbeat` hook registered by `App.create` across GPU initialization, shader/pipeline creation (`Scene3DTextured`, `ClusteredLightCuller`, `SkyRenderer`, `DynamicIbl`), IBL prefiltering, and `PipelineWarmup`.
+  - Added worker-thread pipeline creation offload (`engine.gpu.pipeline_offload`: `setGpuPipelineOffload` via `wgpuCreateRenderPipelineHook` / `wgpuCreateComputePipelineHook`) for thread-safe backends (`Vulkan`, `DirectX 12`, `Metal`) on windowed contexts so the main thread pumps OS events every 25 ms even during slow FXC/driver shader compiles.
   - Split effect prewarming (`GtaoPass`, `VolumetricPass`, `AutoExposurePass`, `SmaaPass`, `Cmaa2Pass`, `PostAa`, `PostProcessor`, opaque snapshot) to 1 pipeline per `step()`, deferred unused default `TerrainRenderer` pipelines (`mainPipes[0]`, `shadowPipe`) to first draw or `PipelineWarmup`, and added `PipelineWarmup.finish(scene, renderer, onProgress)`.
 
 ## [2.0.0] - 2026-12-05

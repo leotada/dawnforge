@@ -116,9 +116,9 @@ struct Window {
         return result;
     }
 
-    bool valid() const nothrow @nogc { return handle !is null; }
-    uint width()  const nothrow @nogc { return w; }
-    uint height() const nothrow @nogc { return h; }
+    bool valid() const pure nothrow @nogc { return handle !is null; }
+    uint width()  const pure nothrow @nogc { return w; }
+    uint height() const pure nothrow @nogc { return h; }
 
     /// Toggle exclusive/desktop fullscreen mode. Does NOT update width()/height():
     /// the size change is consumed by `refreshSize()`, and a caller that consumed it

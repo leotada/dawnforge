@@ -1172,15 +1172,29 @@ extern (D) pragma(inline, true) WGPUShaderModule wgpuDeviceCreateShaderModule(WG
     return wgpuDeviceCreateShaderModule_(device, descriptor);
 }
 pragma(mangle, "wgpuDeviceCreateRenderPipeline") WGPURenderPipeline wgpuDeviceCreateRenderPipeline_(WGPUDevice device, const(WGPURenderPipelineDescriptor)* descriptor);
+/// Optional thread-local hook for offloading synchronous render pipeline creation.
+extern (D) {
+    alias WgpuCreateRenderPipelineHook = WGPURenderPipeline function(WGPUDevice device, const(WGPURenderPipelineDescriptor)* descriptor) nothrow @nogc;
+    WgpuCreateRenderPipelineHook wgpuCreateRenderPipelineHook = null;
+}
 /// Counted in `wgpuCallStats`.
 extern (D) pragma(inline, true) WGPURenderPipeline wgpuDeviceCreateRenderPipeline(WGPUDevice device, const(WGPURenderPipelineDescriptor)* descriptor) {
     ++wgpuCallStats.pipelinesCreated;
+    if (wgpuCreateRenderPipelineHook !is null)
+        return wgpuCreateRenderPipelineHook(device, descriptor);
     return wgpuDeviceCreateRenderPipeline_(device, descriptor);
 }
 pragma(mangle, "wgpuDeviceCreateComputePipeline") WGPUComputePipeline wgpuDeviceCreateComputePipeline_(WGPUDevice device, const(WGPUComputePipelineDescriptor)* descriptor);
+/// Optional thread-local hook for offloading synchronous compute pipeline creation.
+extern (D) {
+    alias WgpuCreateComputePipelineHook = WGPUComputePipeline function(WGPUDevice device, const(WGPUComputePipelineDescriptor)* descriptor) nothrow @nogc;
+    WgpuCreateComputePipelineHook wgpuCreateComputePipelineHook = null;
+}
 /// Counted in `wgpuCallStats`.
 extern (D) pragma(inline, true) WGPUComputePipeline wgpuDeviceCreateComputePipeline(WGPUDevice device, const(WGPUComputePipelineDescriptor)* descriptor) {
     ++wgpuCallStats.pipelinesCreated;
+    if (wgpuCreateComputePipelineHook !is null)
+        return wgpuCreateComputePipelineHook(device, descriptor);
     return wgpuDeviceCreateComputePipeline_(device, descriptor);
 }
 pragma(mangle, "wgpuDeviceCreateBuffer") WGPUBuffer wgpuDeviceCreateBuffer_(WGPUDevice device, const(WGPUBufferDescriptor)* descriptor);

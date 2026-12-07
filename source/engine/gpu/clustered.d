@@ -332,6 +332,7 @@ struct ClusteredLightCuller {
         c.resetPipe = makePipe("cs_reset");
         pumpGpuHeartbeat();
         c.cullPipe = makePipe("cs_cull");
+        pumpGpuHeartbeat();
         info("ClusteredLightCuller ready (grid=", CLUSTER_GRID_X, "x", CLUSTER_GRID_Y, "x",
              CLUSTER_GRID_Z, ", ", CLUSTER_COUNT, " clusters)");
         return c;
