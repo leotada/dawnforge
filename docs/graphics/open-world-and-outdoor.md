@@ -267,6 +267,7 @@ Everything stays zero-GC in the frame loop. The reference scene is `dub run --co
 - `scene.setSkyEnabled(true)` draws a fullscreen far-plane sky after the opaque pass. It is driven only by frame uniforms:
   - the sun is the directional light, or `setSkySun` when the directional light is the moon;
   - `setSkyState(moonDir, moonIntensity, starIntensity, exposure)`;
+  - optional `setSkyGradient(zenith, mid, horizon, blend = 1.0, fogMix = 1.0, midHeight = 0.0)` / `clearSkyGradient()` (linear-HDR colors; `blend == 0` keeps the procedural gradient, `fogMix` scales sky-dome fog blending, `midHeight <= 0` keeps the default `0.36` transition height);
   - cloud coverage from `setWeather`.
 - `common/sky_eval.wgsl` (`evalSky`) blends night, dusk and day gradients. It adds Mie scattering, overcast grey, stars, the moon, fBm clouds, and the sun halo and disc.
 - Stars are round dots with a jittered center and a radial falloff, one per equiangular cube-face cell at most. They never get smaller than one pixel (`SkyInputs.pixelAngle`, from screen derivatives in `sky.wgsl`), and a widened star keeps its energy.

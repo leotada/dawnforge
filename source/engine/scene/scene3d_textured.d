@@ -171,6 +171,16 @@ struct Scene3DTextured {
         engine.scene.textured.lights.setSkySun(st, sunDir, sunColor);
     }
     void clearSkySun() nothrow @nogc { st.frameData.skySunDir[3] = 0; }
+    /// Optional linear-HDR sky gradient override (zenith/mid/horizon), neutral when `blend == 0`.
+    /// `fogMix` scales atmospheric fog applied on the sky dome (1 = default).
+    /// `midHeight` sets the view-ray `d.y` where the horizon-to-mid transition finishes (<= 0 = default 0.36).
+    void setSkyGradient(Vec3 zenith, Vec3 mid, Vec3 horizon, float blend = 1.0f,
+                        float fogMix = 1.0f, float midHeight = 0.0f) nothrow @nogc {
+        engine.scene.textured.lights.setSkyGradient(st, zenith, mid, horizon, blend, fogMix, midHeight);
+    }
+    void clearSkyGradient() nothrow @nogc {
+        engine.scene.textured.lights.clearSkyGradient(st);
+    }
     void setSsr(bool enabled, float maxDistance = 16.0f, float thickness = 0.35f, float intensity = 1.0f) nothrow @nogc {
         engine.scene.textured.lights.setSsr(st, enabled, maxDistance, thickness, intensity);
     }

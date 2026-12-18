@@ -165,6 +165,14 @@ struct FrameUniforms {
 
     float[4] viewportRect = [0.0f, 0.0f, 1920.0f, 1080.0f];
     float[4] clusterZParams = [0.0f, 0.0f, 0.1f, 100.0f];
+
+    /// Optional linear-HDR sky gradient override (xyz = color).
+    /// `skyZenith.w` = blend weight (0 = procedural default, 1 = full override).
+    /// `skyMid.w` = sky-dome horizon fog multiplier (1 = default, 0 = skip dome fog).
+    /// `skyHorizon.w` = mid-sky transition height in view `d.y` (<= 0 = default 0.36).
+    float[4] skyZenith = [0.0f, 0.0f, 0.0f, 0.0f];
+    float[4] skyMid = [0.0f, 0.0f, 0.0f, 1.0f];
+    float[4] skyHorizon = [0.0f, 0.0f, 0.0f, 0.0f];
 }
 static assert(FrameUniforms.sizeof == FRAME_UNIFORMS_SIZE);
 

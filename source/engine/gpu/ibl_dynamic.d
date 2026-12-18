@@ -43,6 +43,11 @@ struct SkyIblParams {
     float cloudCoverage = 0;
     float time = 0;
     float exposure = 1;
+    Vec3 skyZenith = Vec3(0, 0, 0);
+    Vec3 skyMid = Vec3(0, 0, 0);
+    Vec3 skyHorizon = Vec3(0, 0, 0);
+    float skyGradientBlend = 0;
+    float skyMidHeight = 0;
 
     /// True when the change from `o` is visible in the ambient lighting.
     bool differsFrom(ref const SkyIblParams o) const pure nothrow @nogc {
@@ -54,13 +59,20 @@ struct SkyIblParams {
         if (abs(moonIntensity - o.moonIntensity) > 0.02f) return true;
         if (abs(starIntensity - o.starIntensity) > 0.05f) return true;
         if (abs(exposure - o.exposure) > 0.01f) return true;
+        if (abs(skyGradientBlend - o.skyGradientBlend) > 0.01f) return true;
+        if (skyGradientBlend > 0.001f) {
+            if (abs(skyMidHeight - o.skyMidHeight) > 0.01f) return true;
+            if ((skyZenith - o.skyZenith).length() > 0.02f) return true;
+            if ((skyMid - o.skyMid).length() > 0.02f) return true;
+            if ((skyHorizon - o.skyHorizon).length() > 0.02f) return true;
+        }
         return false;
     }
 }
 
 struct DynamicIbl {
     private enum uint STEP_COUNT = 2 + IBL_SPECULAR_MIPS; // sky, irradiance, specular mips
-    private enum uint PARAMS_SIZE = 64;
+    private enum uint PARAMS_SIZE = 112;
 
     private WGPUDevice device;
     private WGPUQueue queue;
@@ -286,11 +298,14 @@ struct DynamicIbl {
     }
 
     private void encodeStep(WGPUCommandEncoder enc, uint s, uint set) nothrow @nogc @trusted {
-        float[16] u = [
+        float[28] u = [
             pending.sunDir.x, pending.sunDir.y, pending.sunDir.z, pending.moonIntensity,
             pending.sunColor.x, pending.sunColor.y, pending.sunColor.z, pending.starIntensity,
             pending.moonDir.x, pending.moonDir.y, pending.moonDir.z, pending.cloudCoverage,
             pending.time, pending.exposure, 0, 0,
+            pending.skyZenith.x, pending.skyZenith.y, pending.skyZenith.z, pending.skyGradientBlend,
+            pending.skyMid.x, pending.skyMid.y, pending.skyMid.z, pending.skyMidHeight,
+            pending.skyHorizon.x, pending.skyHorizon.y, pending.skyHorizon.z, 0,
         ];
         WGPUComputePipeline pipe;
         WGPUBindGroup bg;
@@ -383,5 +398,13 @@ unittest {
     assert(a.differsFrom(b));
     b = a;
     b.sunDir = Vec3(0.3f, 0.80f, 0.4f);
+    assert(a.differsFrom(b));
+    b = a;
+    b.skyGradientBlend = 1.0f;
+    b.skyHorizon = Vec3(1.2f, 0.9f, 0.5f);
+    assert(a.differsFrom(b));
+    a = b;
+    assert(!a.differsFrom(b));
+    b.skyMidHeight = 0.22f;
     assert(a.differsFrom(b));
 }

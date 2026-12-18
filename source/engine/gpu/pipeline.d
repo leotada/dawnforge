@@ -388,14 +388,15 @@ PipelineText createPipelineText(WGPUDevice device, WGPUTextureFormat surfaceForm
 }
 
 /// Frame uniform size for textured PBR pipeline.
-/// Layout must match `shadows.wgsl` FrameUniforms (1024 bytes):
+/// Layout must match `shadows.wgsl` FrameUniforms (1072 bytes):
 /// viewProj(64) + cameraPos/bias(16) + DirLight(96) + counts/time(16)
 /// + iblIntensity/wetness/rain/clouds(16) + cascades(352) + camera(96)
 /// + atmosphere/sky(112) + ssrParams(16) + probeCount/clusteredFlags/pad(16)
-/// + ReflectionProbeData[4](192) + viewportRect(16) + clusterZParams(16).
+/// + ReflectionProbeData[4](192) + viewportRect(16) + clusterZParams(16)
+/// + skyGradient(48).
 /// Point lights (@binding(9)), spot lights (@binding(13)), and cluster
 /// culling tables (@binding(14..15)) live in read-only storage buffers.
-enum FRAME_UNIFORMS_SIZE = 1024;
+enum FRAME_UNIFORMS_SIZE = 1072;
 /// Entries in the frame bind group (@group(0)): uniforms, shadow sampler,
 /// 7 shadow maps, point lights (9), shared water data (10),
 /// opaque scene color pyramid (11), opaque scene depth (12),

@@ -286,6 +286,20 @@ package(engine.scene) void setSkySun(ref Scene3DState s, Vec3 sunDir, Vec3 sunCo
     s.frameData.skySunColor = [sunColor.x, sunColor.y, sunColor.z, 0];
 }
 
+package(engine.scene) void setSkyGradient(ref Scene3DState s, Vec3 zenith, Vec3 mid, Vec3 horizon,
+                                          float blend = 1.0f, float fogMix = 1.0f, float midHeight = 0.0f) nothrow @nogc {
+    static float sat(float v) pure nothrow @nogc { return v < 0 ? 0 : (v > 1 ? 1 : v); }
+    s.frameData.skyZenith = [zenith.x, zenith.y, zenith.z, sat(blend)];
+    s.frameData.skyMid = [mid.x, mid.y, mid.z, sat(fogMix)];
+    s.frameData.skyHorizon = [horizon.x, horizon.y, horizon.z, midHeight > 0 ? midHeight : 0];
+}
+
+package(engine.scene) void clearSkyGradient(ref Scene3DState s) nothrow @nogc {
+    s.frameData.skyZenith = [0.0f, 0.0f, 0.0f, 0.0f];
+    s.frameData.skyMid = [0.0f, 0.0f, 0.0f, 1.0f];
+    s.frameData.skyHorizon = [0.0f, 0.0f, 0.0f, 0.0f];
+}
+
 package(engine.scene) void setSsr(ref Scene3DState s, bool enabled, float maxDistance = 16.0f, float thickness = 0.35f, float intensity = 1.0f) nothrow @nogc {
     s.frameData.ssrParams = [
         enabled ? 1.0f : 0.0f,

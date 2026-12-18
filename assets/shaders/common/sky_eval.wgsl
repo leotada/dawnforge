@@ -19,6 +19,13 @@ struct SkyInputs {
     /// Angular size of one output pixel in radians: stars never get smaller
     /// than it, so they do not flicker when the camera moves.
     pixelAngle: f32,
+    /// Optional linear-HDR gradient override (`gradientBlend` in [0, 1]).
+    zenithOverride: vec3<f32>,
+    midOverride: vec3<f32>,
+    horizonOverride: vec3<f32>,
+    gradientBlend: f32,
+    /// View `d.y` where the horizon-to-mid blend finishes (`<= 0` uses 0.36).
+    midHeight: f32,
 };
 
 fn skyHash21(p: vec2<f32>) -> f32 {
@@ -137,13 +144,19 @@ fn evalSkyBase(dirIn: vec3<f32>, s: SkyInputs) -> SkyBase {
     let hor = mix(mix(nightH, duskH, tDusk), dayH, tDay);
     let mid = mix(mix(nightZ, duskZ, tDusk), dayM, tDay);
 
+    let gBlend = clamp(s.gradientBlend, 0.0, 1.0);
+    let zenC = mix(zen, s.zenithOverride, gBlend);
+    let midC = mix(mid, s.midOverride, gBlend);
+    let horC = mix(hor, s.horizonOverride, gBlend);
+    let midTop = select(0.36, clamp(s.midHeight, 0.05, 0.90), s.midHeight > 0.0 && gBlend > 0.0);
+
     var sky: vec3<f32>;
     if (d.y >= 0.0) {
-        sky = mix(hor, mid, smoothstep(0.0, 0.36, up));
-        sky = mix(sky, zen, smoothstep(0.24, 0.92, up));
+        sky = mix(horC, midC, smoothstep(0.0, midTop, up));
+        sky = mix(sky, zenC, smoothstep(0.24, 0.92, up));
     } else {
-        let ground = hor * 0.18;
-        sky = mix(hor, ground, smoothstep(0.0, 0.30, -d.y));
+        let ground = horC * 0.18;
+        sky = mix(horC, ground, smoothstep(0.0, 0.30, -d.y));
     }
 
     // Overcast skies flatten toward grey.

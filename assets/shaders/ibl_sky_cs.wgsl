@@ -15,6 +15,12 @@ struct IblParams {
     moonDir: vec4<f32>,
     /// x = time, y = exposure, z = roughness, w = output face size.
     misc: vec4<f32>,
+    /// Optional sky gradient override: xyz = zenith, w = blend weight.
+    skyZenith: vec4<f32>,
+    /// Optional sky gradient override: xyz = mid, w = mid transition height.
+    skyMid: vec4<f32>,
+    /// Optional sky gradient override: xyz = horizon, w = reserved.
+    skyHorizon: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> P: IblParams;
@@ -73,6 +79,11 @@ fn cs_sky(@builtin(global_invocation_id) id: vec3<u32>) {
     s.time = P.misc.x;
     s.exposure = P.misc.y;
     s.pixelAngle = 0.0024;
+    s.zenithOverride = P.skyZenith.xyz;
+    s.midOverride = P.skyMid.xyz;
+    s.horizonOverride = P.skyHorizon.xyz;
+    s.gradientBlend = P.skyZenith.w;
+    s.midHeight = P.skyMid.w;
     // The HDR sun disc would alias in a 64² cube and blow up the specular
     // mips: clamp radiance (direct sun comes from the directional light).
     let c = min(evalSky(texelDir(id, size), s), vec3<f32>(6.0));

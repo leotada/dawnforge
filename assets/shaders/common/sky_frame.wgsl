@@ -20,6 +20,11 @@ fn frameSkyInputs() -> SkyInputs {
     s.time = frame.time;
     s.exposure = frame.skyParams.y;
     s.pixelAngle = 0.001;
+    s.zenithOverride = frame.skyZenith.xyz;
+    s.midOverride = frame.skyMid.xyz;
+    s.horizonOverride = frame.skyHorizon.xyz;
+    s.gradientBlend = frame.skyZenith.w;
+    s.midHeight = frame.skyHorizon.w;
     return s;
 }
 

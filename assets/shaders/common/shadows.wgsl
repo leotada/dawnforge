@@ -52,6 +52,13 @@ struct FrameUniforms {
     probes: array<ReflectionProbeData, 4>,
     viewportRect: vec4<f32>,
     clusterZParams: vec4<f32>,
+    /// Optional linear-HDR sky gradient override (xyz = color):
+    /// skyZenith.w = blend weight (0 = procedural default),
+    /// skyMid.w = sky-dome horizon fog multiplier (1 = default),
+    /// skyHorizon.w = mid-sky transition height in view d.y (<= 0 = default 0.36).
+    skyZenith: vec4<f32>,
+    skyMid: vec4<f32>,
+    skyHorizon: vec4<f32>,
 };
 
 struct ReflectionProbeData {
