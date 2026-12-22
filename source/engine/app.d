@@ -54,6 +54,7 @@ struct App {
 
         App app;
         app.window   = Window.create(toStringz(title), width, height);
+        app.input.gamepads.scanExisting();
         setGpuHeartbeat(&pumpSdlOsEvents, 50);
         // `Window.create` already read the real drawable size (HiDPI, tiling window managers, web canvas): it can
         // differ from the request, and `handleResize` only reports later changes.

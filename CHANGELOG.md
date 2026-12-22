@@ -12,6 +12,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Optional sky gradient override (`Scene3DTextured.setSkyGradient` / `clearSkyGradient`, `SkyIblParams`, `sky_eval.wgsl`, `sky.wgsl`, `ibl_sky_cs.wgsl`).**
   - Added neutral-by-default linear-HDR `zenith` / `mid` / `horizon` override colors (`blend` weight), sky-dome fog blend scale (`fogMix`, default `1.0`), and mid-sky transition height (`midHeight`, `<= 0` uses default `0.36`) to `FrameUniforms` (`FRAME_UNIFORMS_SIZE` 1024 → 1072 bytes) and `DynamicIbl` (`PARAMS_SIZE` 64 → 112 bytes), keeping procedural clouds, sun/moon/stars, and reflections synchronized.
 
+### Changed
+
+- **Gamepad boot scan & higher `InputMap` action cap (`engine.app`, `engine.platform.input_map`).**
+  - `App.create` now calls `app.input.gamepads.scanExisting()` immediately after `Window.create` initializes `SDL_INIT_GAMEPAD`, so already-connected controllers are detected on frame 0.
+  - Raised `InputMap.MAX_ACTIONS` from `32` to `64` (still `isPod!InputMap`) with a regression unittest covering 40 actions.
+
 ## [2.1.0] - 2026-12-09
 
 ### Added

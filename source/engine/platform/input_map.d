@@ -77,9 +77,9 @@ private struct ActionSlot {
 
 static assert(isPod!ActionSlot);
 
-/// Logical action and 2D axis map (up to 32 actions, 4 bindings per action).
+/// Logical action and 2D axis map (up to 64 actions, 4 bindings per action).
 struct InputMap {
-    enum uint MAX_ACTIONS = 32;
+    enum uint MAX_ACTIONS = 64;
     enum uint MAX_BINDINGS_PER_ACTION = 4;
 
     private ActionSlot[MAX_ACTIONS] slots;
@@ -571,4 +571,21 @@ unittest {
     axis(input, 0);
     input.beginFrame();
     assert(input.actionUp("fire") && !input.actionDown("fire"));
+}
+
+@("input map: supports more than 32 distinct actions")
+unittest {
+    import std.format : format;
+
+    InputMap m;
+    InputState st;
+    foreach (uint i; 0 .. 40) {
+        immutable name = format("act_%02u", i);
+        assert(m.bindKey(name, Key.space));
+    }
+    assert(m.numActions == 40);
+    st.beginFrame();
+    st.injectKeyDown(Key.space);
+    assert(m.isDown("act_00", st));
+    assert(m.isDown("act_39", st));
 }
