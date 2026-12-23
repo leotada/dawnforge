@@ -473,6 +473,11 @@ struct RenderState {
     /// Discard pixels whose opacity is below `MaterialParams.alphaCutoff`, in
     /// the color pass and in every shadow map. Surviving pixels are opaque.
     bool alphaMask = false;
+    /// Depth-buffer bias forwarded directly to `WGPUDepthStencilState` (`0` = off).
+    /// With main-pass reverse-Z (`depthCompare = greater`), positive values pull toward camera.
+    int depthBias = 0;
+    float depthBiasSlopeScale = 0.0f;
+    float depthBiasClamp = 0.0f;
     /// Set by the engine while `AoSettings` is enabled: no blending, and alpha
     /// holds `1 - ambient share of the color`.
     package(engine) bool ambientAlpha = false;
@@ -768,25 +773,9 @@ private WGPURenderPipeline createTexturedDrawPipelineWithAttrs(
         { format: WGPUVertexFormat.uint32x2,  offset: 96, shaderLocation: 13 },
     ];
     WGPUVertexBufferLayout[3] bufferLayouts = [
-        {
-            arrayStride: stride,
-            stepMode: WGPUVertexStepMode.vertex,
-            attributeCount: vertexAttrCount,
-            attributes: vertexAttrs,
-        },
-        {
-            arrayStride: TexInstanceData.sizeof,
-            stepMode: WGPUVertexStepMode.instance_,
-            attributeCount: 7,
-            attributes: instanceAttrs.ptr,
-        },
-        // Optional vertex color stream.
-        {
-            arrayStride: 4,
-            stepMode: WGPUVertexStepMode.vertex,
-            attributeCount: 1,
-            attributes: &colorAttr,
-        },
+        { arrayStride: stride, stepMode: WGPUVertexStepMode.vertex, attributeCount: vertexAttrCount, attributes: vertexAttrs },
+        { arrayStride: TexInstanceData.sizeof, stepMode: WGPUVertexStepMode.instance_, attributeCount: 7, attributes: instanceAttrs.ptr },
+        { arrayStride: 4, stepMode: WGPUVertexStepMode.vertex, attributeCount: 1, attributes: &colorAttr },
     ];
 
     WGPUBlendState blendState;
@@ -832,6 +821,9 @@ private WGPURenderPipeline createTexturedDrawPipelineWithAttrs(
     depthState.format = WGPUTextureFormat.depth24Plus;
     depthState.depthWriteEnabled = state.depthWrite ? WGPUOptionalBool.true_ : WGPUOptionalBool.false_;
     depthState.depthCompare = state.depthEqual ? WGPUCompareFunction.lessEqual : WGPUCompareFunction.less;
+    depthState.depthBias = state.depthBias;
+    depthState.depthBiasSlopeScale = state.depthBiasSlopeScale;
+    depthState.depthBiasClamp = state.depthBiasClamp;
 
     WGPURenderPipelineDescriptor pipeDesc;
     pipeDesc.layout = layout;

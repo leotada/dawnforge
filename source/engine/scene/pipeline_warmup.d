@@ -360,6 +360,26 @@ char[] describe(ref const PipelineKey key, return scope char[] buf) nothrow @nog
         do { tmp[--i] = cast(char)('0' + v % 10); v /= 10; } while (v != 0);
         put(tmp[i .. $]);
     }
+    void putInt(long v) nothrow @nogc {
+        if (v < 0) {
+            put("-");
+            putUint(cast(ulong)(-v));
+            return;
+        }
+        putUint(cast(ulong) v);
+    }
+    void putFloat(float v) nothrow @nogc {
+        if (v < 0.0f) {
+            put("-");
+            v = -v;
+        }
+        immutable long scaled = cast(long)(v * 100.0f + 0.5f);
+        putUint(cast(ulong)(scaled / 100));
+        put(".");
+        immutable long frac = scaled % 100;
+        if (frac < 10) put("0");
+        putUint(cast(ulong) frac);
+    }
     void flag(string name, bool v) nothrow @nogc {
         put(" ");
         put(name);
@@ -394,10 +414,38 @@ char[] describe(ref const PipelineKey key, return scope char[] buf) nothrow @nog
     flag("normalXy", key.state.normalXy);
     put(" thin=");
     putUint(key.state.thin);
+    if (key.state.depthBias != 0 || key.state.depthBiasSlopeScale != 0.0f || key.state.depthBiasClamp != 0.0f) {
+        put(" depthBias=");
+        putInt(key.state.depthBias);
+        if (key.state.depthBiasSlopeScale != 0.0f) {
+            put(" slope=");
+            putFloat(key.state.depthBiasSlopeScale);
+        }
+        if (key.state.depthBiasClamp != 0.0f) {
+            put(" clamp=");
+            putFloat(key.state.depthBiasClamp);
+        }
+    }
     return buf[0 .. n];
 }
 
 @("pipelineWarmup.describe") unittest {
+    import engine.core.pod : isPod;
+    static assert(isPod!RenderState);
+    // Positional construction remains compatible with existing callers.
+    auto positional = RenderState(BlendMode.opaque, true, false, true);
+    assert(positional.depthBias == 0 && positional.depthBiasSlopeScale == 0.0f && positional.depthBiasClamp == 0.0f);
+    assert(RenderState.init.isDefault());
+    RenderState biased;
+    biased.depthBias = 2;
+    assert(!biased.isDefault());
+    biased = RenderState.init;
+    biased.depthBiasSlopeScale = 1.0f;
+    assert(!biased.isDefault());
+    biased = RenderState.init;
+    biased.depthBiasClamp = 0.05f;
+    assert(!biased.isDefault());
+
     PipelineKey k;
     k.shaderId = 3;
     k.layout = MeshLayout.stride48;
@@ -408,6 +456,17 @@ char[] describe(ref const PipelineKey key, return scope char[] buf) nothrow @nog
     auto s = describe(k, buf[]);
     assert(s == "color shader=3 layout=48 colored=0 blend=opaque depthWrite=1 doubleSided=0 mask=0 ao=1"
         ~ " depthEqual=0 decals=1 parallax=0 sprite=0 normalXy=0 thin=0");
+
+    k.state.depthBias = 4;
+    k.state.depthBiasSlopeScale = 1.5f;
+    k.state.depthBiasClamp = 0.25f;
+    assert(describe(k, buf[]) == "color shader=3 layout=48 colored=0 blend=opaque depthWrite=1 doubleSided=0 mask=0 ao=1"
+        ~ " depthEqual=0 decals=1 parallax=0 sprite=0 normalXy=0 thin=0 depthBias=4 slope=1.50 clamp=0.25");
+
+    PipelineKey b;
+    b.state.depthBias = -2;
+    assert(describe(b, buf[]) == "color shader=0 layout=32 colored=0 blend=alpha depthWrite=1 doubleSided=0 mask=0 ao=0"
+        ~ " depthEqual=0 decals=0 parallax=0 sprite=0 normalXy=0 thin=0 depthBias=-2");
 
     PipelineKey m;
     m.kind = PipelineKind.shadowDisplaced;
