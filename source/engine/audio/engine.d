@@ -13,11 +13,14 @@
 /// per-voice stream or an SDL audio mixer.
 module engine.audio.engine;
 
-import std.string : toStringz, fromStringz;
+import std.string : fromStringz;
 
 import bindings.sdl3;
 import core.atomic : atomicLoad, MemoryOrder;
+public import engine.audio.clip : AudioClip;
+public import engine.audio.simple : AudioEngine;
 import engine.audio.dsp : DspChain, processDspChain;
+import engine.audio.fx : MasterLimiter, ReverbParams, StereoReverb;
 import engine.audio.stream : AudioStream, PcmRingBuffer;
 import engine.core.log;
 import engine.core.gc : gcExcludeCurrentThread, gcIncludeCurrentThread, gcIsThreadExcluded;
@@ -39,142 +42,6 @@ bool isAudioThreadExcludedFromGc() nothrow @nogc {
     return gcIsThreadExcluded();
 }
 
-/// Raw PCM audio clip loaded from a WAV file. Owns SDL-allocated memory
-/// that must be freed via `destroy()`.
-struct AudioClip {
-    SDL_AudioSpec spec;
-    ubyte* data;
-    uint   length;
-
-    @disable this(this);
-
-    static AudioClip loadWav(string path) @trusted {
-        import engine.assets.pak : readAssetBytes;
-        AudioClip clip;
-        ubyte[] bytes;
-        if (!readAssetBytes(path, bytes) || bytes.length == 0) { err("AudioClip.loadWav failed to read '", path, "'"); return clip; }
-        auto io = SDL_IOFromConstMem(bytes.ptr, bytes.length);
-        if (io is null || !SDL_LoadWAV_IO(io, true, &clip.spec, &clip.data, &clip.length)) { err("SDL_LoadWAV_IO failed for '", path, "': ", fromStringz(SDL_GetError())); return clip; }
-        info("Loaded WAV: ", path, " (", clip.length, " bytes, ", clip.spec.channels, " ch, ", clip.spec.freq, " Hz)");
-        return clip;
-    }
-
-    bool isValid() const nothrow @nogc { return data !is null && length > 0; }
-
-    /// Convert/resample a clip into another sample rate, channel count, and format (default 48kHz stereo F32LE).
-    AudioClip convertTo(int sampleRate, int channels,
-                        SDL_AudioFormat targetFormat = SDL_AudioFormat.SDL_AUDIO_F32LE) const @trusted {
-        AudioClip dst;
-        if (!isValid || sampleRate <= 0 || channels <= 0) return dst;
-
-        SDL_AudioSpec dstSpec;
-        dstSpec.format = targetFormat;
-        dstSpec.channels = channels;
-        dstSpec.freq = sampleRate;
-
-        ubyte* dstData = null;
-        int dstLen = 0;
-        if (!SDL_ConvertAudioSamples(&spec, data, cast(int) length, &dstSpec, &dstData, &dstLen)
-            || dstData is null || dstLen <= 0) {
-            err("SDL_ConvertAudioSamples failed: ", fromStringz(SDL_GetError()));
-            return dst;
-        }
-        dst.spec = dstSpec;
-        dst.data = dstData;
-        dst.length = cast(uint) dstLen;
-        return dst;
-    }
-
-    /// Build a clip from interleaved float32 PCM (matches AudioEngine default format).
-    /// `samples` length must be `frameCount * channels`. Copied into SDL-owned memory.
-    static AudioClip fromInterleavedF32(const(float)[] samples,
-                                        int sampleRate = 48000,
-                                        int channels = 2) @trusted {
-        AudioClip clip;
-        if (samples.length == 0 || channels <= 0) {
-            err("AudioClip.fromInterleavedF32: empty samples or invalid channels");
-            return clip;
-        }
-        clip.spec.format = SDL_AudioFormat.SDL_AUDIO_F32LE;
-        clip.spec.channels = channels;
-        clip.spec.freq = sampleRate;
-        clip.length = cast(uint)(samples.length * float.sizeof);
-        clip.data = cast(ubyte*) SDL_malloc(clip.length);
-        if (clip.data is null) {
-            err("AudioClip.fromInterleavedF32: SDL_malloc failed");
-            clip.length = 0;
-            return clip;
-        }
-        import core.stdc.string : memcpy;
-        memcpy(clip.data, samples.ptr, clip.length);
-        return clip;
-    }
-
-    void destroy() @trusted nothrow @nogc {
-        if (data !is null) {
-            SDL_free(data);
-            data = null;
-            length = 0;
-        }
-    }
-}
-
-/// Single-stream audio engine. One shared playback stream; `play()` queues
-/// PCM samples for immediate playback.
-struct AudioEngine {
-    private SDL_AudioStream* stream;
-    private SDL_AudioSpec    openSpec;
-    private bool _ready;
-
-    @disable this(this);
-
-    /// Open the default playback device with a sensible default format.
-    /// Returns a zero-initialized engine (`isReady == false`) on failure.
-    static AudioEngine create(int sampleRate = 48000, int channels = 2) @trusted {
-        AudioEngine a;
-        a.openSpec.format   = SDL_AudioFormat.SDL_AUDIO_F32LE;
-        a.openSpec.channels = channels;
-        a.openSpec.freq     = sampleRate;
-        a.stream = SDL_OpenAudioDeviceStream(
-            SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &a.openSpec, null, null);
-        if (a.stream is null) {
-            err("SDL_OpenAudioDeviceStream failed: ", fromStringz(SDL_GetError()));
-            return a;
-        }
-        SDL_ResumeAudioStreamDevice(a.stream);
-        a._ready = true;
-        info("Audio engine online: ", sampleRate, "Hz, ", channels, " ch, F32LE");
-        return a;
-    }
-
-    bool isReady() const nothrow @nogc { return _ready; }
-
-    /// Queue an entire clip into the playback stream. SDL handles resampling
-    /// from the clip's spec to the device format/rate.
-    /// Returns true on success, false if engine not ready or clip invalid.
-    bool play(ref const AudioClip clip) @trusted nothrow @nogc {
-        if (!_ready || !clip.isValid) return false;
-        // NOTE: SDL_PutAudioStreamData assumes the data matches the stream's
-        // *input* format. Since we opened the stream with our engine spec, we
-        // rely on callers to use matching-format clips, or extend to per-clip
-        // streams. For v1 we accept mismatch risk & document the constraint.
-        return SDL_PutAudioStreamData(stream, clip.data, cast(int) clip.length);
-    }
-
-    /// Stop all audio immediately and clear the playback queue.
-    void stop() @trusted nothrow @nogc {
-        if (_ready) SDL_ClearAudioStream(stream);
-    }
-
-    void destroy() @trusted nothrow @nogc {
-        if (stream !is null) {
-            SDL_DestroyAudioStream(stream);
-            stream = null;
-        }
-        _ready = false;
-    }
-}
-
 /// Bus groups for independent volume mixing and per-bus DSP processing.
 enum AudioBus : ubyte {
     sfx     = 0,
@@ -192,7 +59,7 @@ enum uint MAX_AUDIO_BUSES = 8;
 /// Generational handle identifying an active voice in `AudioMixer` (`0` = invalid).
 alias VoiceId = ulong;
 
-private enum uint MAX_AUDIO_VOICES = 32;
+private enum uint MAX_AUDIO_VOICES = 64;
 
 private struct MixerVoice {
     const(ubyte)* data = null;
@@ -228,6 +95,13 @@ private struct MixerVoice {
 
     bool hasDsp = false;
     DspChain dsp;
+
+    // Optional per-voice reverb send (< 0 inherits bus send) and anti-click fade-out state.
+    float reverbSend = -1.0f;
+    float fadeRemaining = 0.0f;
+    float fadeDuration = 0.0f;
+    float fadeStartVol = 1.0f;
+    bool stopAfterFade = false;
 }
 
 /// Per-channel gains for a stereo balance pan in `[-1, 1]`.
@@ -244,10 +118,14 @@ void panGains(float pan, out float left, out float right) pure nothrow @nogc {
 private struct MixerState {
     MixerVoice[MAX_AUDIO_VOICES] voices;
     float[MAX_AUDIO_BUSES] busGains = [1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f];
+    float[MAX_AUDIO_BUSES] busReverbSend = 0.0f;
     DspChain[MAX_AUDIO_BUSES] busDsp;
     bool[MAX_AUDIO_BUSES] busDspEnabled;
     float[1024][MAX_AUDIO_BUSES] busAccum = 0.0f;
+    float[1024] reverbAccum = 0.0f;
     float[1024] voiceScratch = 0.0f;
+    StereoReverb reverb;
+    MasterLimiter limiter;
     float masterGain = 1.0f;
     int outputRate = 48_000;
     int outputChannels = 2;
@@ -273,6 +151,10 @@ private void resetVoice(ref MixerVoice v) nothrow @nogc {
     v.streamEof = null;
     v.streamPrimed = false;
     v.hasDsp = false;
+    v.reverbSend = -1.0f;
+    v.fadeRemaining = 0.0f;
+    v.fadeDuration = 0.0f;
+    v.stopAfterFade = false;
 }
 
 private void mixVoicesInto(ref MixerState state, float[] outInterleaved, uint outFrames) nothrow @nogc @trusted {
@@ -282,6 +164,10 @@ private void mixVoicesInto(ref MixerState state, float[] outInterleaved, uint ou
         return;
 
     outInterleaved[0 .. needed] = 0.0f;
+    immutable bool reverbOn = state.reverb.params.enabled;
+    if (reverbOn)
+        state.reverbAccum[0 .. needed] = 0.0f;
+    bool anyReverb = false;
 
     bool[MAX_AUDIO_BUSES] busActive = false;
     foreach (bi; 0 .. MAX_AUDIO_BUSES) {
@@ -290,12 +176,22 @@ private void mixVoicesInto(ref MixerState state, float[] outInterleaved, uint ou
     }
 
     immutable float invFrames = 1.0f / cast(float) outFrames;
+    immutable float chunkSec = cast(float) outFrames / cast(float)(state.outputRate > 0 ? state.outputRate : 48_000);
 
     foreach (vi; 0 .. MAX_AUDIO_VOICES) {
         auto v = &state.voices[vi];
         immutable bool isStream = v.streamRing !is null;
         if (!v.active || v.paused) continue;
         if (!isStream && (v.data is null || v.frameCount == 0)) continue;
+
+        if (v.stopAfterFade) {
+            if (v.fadeRemaining <= chunkSec || v.fadeDuration <= 1e-5f) {
+                v.volume = 0.0f;
+            } else {
+                v.fadeRemaining -= chunkSec;
+                v.volume = v.fadeStartVol * (v.fadeRemaining / v.fadeDuration);
+            }
+        }
 
         immutable uint busIdx = v.bus < MAX_AUDIO_BUSES ? v.bus : 0;
         if (!busActive[busIdx]) {
@@ -304,12 +200,14 @@ private void mixVoicesInto(ref MixerState state, float[] outInterleaved, uint ou
             busActive[busIdx] = true;
         }
 
-        // Kept for the whole chunk: a voice that ends inside it still has its last samples processed below.
-        immutable bool useDsp = v.hasDsp;
-        float[] targetBuf = useDsp
+        immutable float sendAmt = reverbOn
+            ? (v.reverbSend >= 0.0f ? v.reverbSend : state.busReverbSend[busIdx])
+            : 0.0f;
+        immutable bool useVoiceBuf = v.hasDsp || sendAmt > 0.001f;
+        float[] targetBuf = useVoiceBuf
             ? state.voiceScratch[0 .. needed]
             : state.busAccum[busIdx][0 .. needed];
-        if (useDsp)
+        if (useVoiceBuf)
             targetBuf[0 .. needed] = 0.0f;
 
         immutable float busG = state.busGains[busIdx];
@@ -443,12 +341,21 @@ private void mixVoicesInto(ref MixerState state, float[] outInterleaved, uint ou
             v.curVolume = v.volume;
             v.curPitch = clampedTargetPitch;
             v.curPan = v.pan;
+            if (v.stopAfterFade && v.volume <= 0.0001f)
+                resetVoice(*v);
         }
 
-        if (useDsp) {
-            processDspChain(v.dsp, targetBuf, outFrames, outCh, true);
+        if (useVoiceBuf) {
+            if (v.hasDsp)
+                processDspChain(v.dsp, targetBuf, outFrames, outCh, true);
             foreach (i; 0 .. needed)
                 state.busAccum[busIdx][i] += targetBuf[i];
+            if (sendAmt > 0.001f) {
+                immutable float s = sendAmt > 1.0f ? 1.0f : sendAmt;
+                foreach (i; 0 .. needed)
+                    state.reverbAccum[i] += targetBuf[i] * s;
+                anyReverb = true;
+            }
         }
     }
 
@@ -464,13 +371,15 @@ private void mixVoicesInto(ref MixerState state, float[] outInterleaved, uint ou
             outInterleaved[i] += state.busAccum[bi][i];
     }
 
-    // Clamp master output softly to [-1, 1]
-    foreach (i; 0 .. needed) {
-        float s = outInterleaved[i];
-        if (s > 1.0f) s = 1.0f;
-        else if (s < -1.0f) s = -1.0f;
-        outInterleaved[i] = s;
+    // Shared stereo reverb return (keeps tail alive even when sends pause briefly).
+    if (reverbOn && (anyReverb || state.reverb.params.wetLevel > 0.001f)) {
+        state.reverb.process(state.reverbAccum[0 .. needed], outFrames, outCh);
+        foreach (i; 0 .. needed)
+            outInterleaved[i] += state.reverbAccum[i];
     }
+
+    // Master soft-limiter prevents harsh digital clipping on chaotic mixes.
+    state.limiter.process(outInterleaved[0 .. needed], outFrames, outCh, state.outputRate);
 }
 
 private extern(C) void mixerStreamCallback(
@@ -620,6 +529,10 @@ struct AudioMixer {
                 v.loop = loop;
                 v.paused = false;
                 v.hasDsp = false;
+                v.reverbSend = -1.0f;
+                v.fadeRemaining = 0.0f;
+                v.fadeDuration = 0.0f;
+                v.stopAfterFade = false;
                 v.generation = gen;
                 v.active = true;
                 return (cast(VoiceId) gen << 32) | cast(VoiceId)(i + 1);
@@ -673,12 +586,80 @@ struct AudioMixer {
                 v.loop = false;
                 v.paused = false;
                 v.hasDsp = false;
+                v.reverbSend = -1.0f;
+                v.fadeRemaining = 0.0f;
+                v.fadeDuration = 0.0f;
+                v.stopAfterFade = false;
                 v.generation = gen;
                 v.active = true;
                 return (cast(VoiceId) gen << 32) | cast(VoiceId)(i + 1);
             }
         }
         return 0;
+    }
+
+    /// Fade a voice smoothly to zero and release its slot (anti-click stop).
+    void fadeOut(VoiceId id, float seconds = 0.015f) @trusted nothrow @nogc {
+        if (!isReady) return;
+        uint idx, gen;
+        if (!resolveVoice(id, idx, gen)) return;
+        if (seconds <= 0.001f) { stop(id); return; }
+        SDL_LockAudioStream(stream);
+        scope(exit) SDL_UnlockAudioStream(stream);
+        auto v = &state.voices[idx];
+        if (v.active && v.generation == gen) {
+            v.fadeStartVol = v.curVolume > v.volume ? v.curVolume : v.volume;
+            v.fadeDuration = seconds;
+            v.fadeRemaining = seconds;
+            v.stopAfterFade = true;
+        }
+    }
+
+    /// Set the shared reverb send amount (`0..1`) for an entire bus.
+    void setBusReverbSend(AudioBus bus, float send) @trusted nothrow @nogc {
+        if (!isReady) return;
+        SDL_LockAudioStream(stream);
+        state.busReverbSend[bus] = send < 0.0f ? 0.0f : (send > 1.0f ? 1.0f : send);
+        SDL_UnlockAudioStream(stream);
+    }
+
+    /// Override reverb send (`0..1`) for a single voice.
+    void setVoiceReverbSend(VoiceId id, float send) @trusted nothrow @nogc {
+        if (!isReady) return;
+        uint idx, gen;
+        if (!resolveVoice(id, idx, gen)) return;
+        SDL_LockAudioStream(stream);
+        scope(exit) SDL_UnlockAudioStream(stream);
+        auto v = &state.voices[idx];
+        if (v.active && v.generation == gen)
+            v.reverbSend = send < 0.0f ? 0.0f : (send > 1.0f ? 1.0f : send);
+    }
+
+    /// Revert a voice to inherit its bus's reverb send level.
+    void clearVoiceReverbSend(VoiceId id) @trusted nothrow @nogc {
+        if (!isReady) return;
+        uint idx, gen;
+        if (!resolveVoice(id, idx, gen)) return;
+        SDL_LockAudioStream(stream);
+        scope(exit) SDL_UnlockAudioStream(stream);
+        auto v = &state.voices[idx];
+        if (v.active && v.generation == gen) v.reverbSend = -1.0f;
+    }
+
+    /// Update the shared stereo reverb send parameters.
+    void setReverbParams(in ReverbParams params) @trusted nothrow @nogc {
+        if (!isReady) return;
+        SDL_LockAudioStream(stream);
+        state.reverb.setParams(params);
+        SDL_UnlockAudioStream(stream);
+    }
+
+    /// Enable or disable the master soft-limiter.
+    void setLimiterEnabled(bool enabled) @trusted nothrow @nogc {
+        if (!isReady) return;
+        SDL_LockAudioStream(stream);
+        state.limiter.enabled = enabled;
+        SDL_UnlockAudioStream(stream);
     }
 
     /// Stop a single voice immediately.
@@ -893,7 +874,8 @@ unittest {
     includeAudioThreadInGc();
 
     // Verify pure software mixer math (polyphonic mix, bus gain, loop wrap, one-shot completion)
-    MixerState st;
+    auto st = new MixerState;
+    st.limiter.enabled = false;
     st.outputRate = 48_000;
     st.outputChannels = 2;
     st.busGains[AudioBus.sfx] = 0.5f;
@@ -924,7 +906,7 @@ unittest {
     }();
     float[12] outBuf = 0.0f;
     () @trusted {
-        mixVoicesInto(st, outBuf[], 6);
+        mixVoicesInto(*st, outBuf[], 6);
     }();
     // Frame 0: L = 0.4*0.5 + 0.5*0.25 = 0.325; R = 0.4*0.5 - 0.5*0.25 = 0.075
     assert(outBuf[0] > 0.32f && outBuf[0] < 0.33f);
@@ -935,21 +917,22 @@ unittest {
 
     // Pan: mono source, hard right silences left, center keeps unity.
     static immutable float[4] mono = [1.0f, 1.0f, 1.0f, 1.0f];
-    MixerState sp;
+    auto sp = new MixerState;
+    sp.limiter.enabled = false;
     sp.outputRate = 48_000;
     sp.outputChannels = 2;
     () @trusted {
         sp.voices[0] = makeClipVoice(cast(const(ubyte)*) mono.ptr, SDL_AudioFormat.SDL_AUDIO_F32LE, 4, 1, AudioBus.sfx, false, 1.0f);
     }();
     float[4] pb = 0.0f;
-    () @trusted { mixVoicesInto(sp, pb[], 2); }();
+    () @trusted { mixVoicesInto(*sp, pb[], 2); }();
     assert(pb[0] < 0.001f && pb[1] > 0.999f);
     sp.voices[0].active = true; sp.voices[0].framePos = 0; sp.voices[0].pan = 0.0f; sp.voices[0].curPan = 0.0f;
-    () @trusted { mixVoicesInto(sp, pb[], 2); }();
+    () @trusted { mixVoicesInto(*sp, pb[], 2); }();
     assert(pb[0] > 0.999f && pb[1] > 0.999f);
 
     // Radio bus DSP + stream ring buffer mixing (zero GC).
-    MixerState sr;
+    auto sr = new MixerState;
     sr.outputRate = 48_000;
     sr.outputChannels = 2;
     sr.busDsp[AudioBus.radio] = DspChain.vhfRadio(48_000);
@@ -970,9 +953,27 @@ unittest {
         sr.voices[0].bus = AudioBus.radio;
         sr.voices[0].active = true;
         float[16] mixOut = 0.0f;
-        mixVoicesInto(sr, mixOut[], 8);
+        mixVoicesInto(*sr, mixOut[], 8);
         assert(mixOut[0] != 0.0f);
     }();
+
+    // fadeOut drives a looping voice to silence and frees its slot.
+    auto sf = new MixerState;
+    sf.limiter.enabled = false;
+    sf.outputRate = 48_000;
+    sf.outputChannels = 2;
+    () @trusted {
+        sf.voices[0] = makeClipVoice(cast(const(ubyte)*) mono.ptr, SDL_AudioFormat.SDL_AUDIO_F32LE, 4, 1, AudioBus.sfx, true);
+    }();
+    sf.voices[0].fadeStartVol = 1.0f;
+    sf.voices[0].fadeDuration = 0.01f;
+    sf.voices[0].fadeRemaining = 0.01f;
+    sf.voices[0].stopAfterFade = true;
+    float[1024] fb = 0.0f;
+    () @trusted {
+        mixVoicesInto(*sf, fb[], 512);
+    }();
+    assert(!sf.voices[0].active);
 }
 
 @("mixer: a voice that ends keeps its last DSP samples and invalidates its id")

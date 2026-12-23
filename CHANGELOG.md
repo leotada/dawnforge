@@ -9,6 +9,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
+- **Audio mixer v2 (`engine.audio.fx`, `engine.audio.engine`).**
+  - Raised `AudioMixer` polyphony from `32` to `64` voices.
+  - Added `AudioClip.loadOggMemory`, `AudioClip.loadOgg` (GEPK-safe via `readAssetBytes` + `stb_vorbis`), and `AudioClip.loadFile`.
+  - Added `StereoReverb` (compact fixed-memory Freeverb/Schroeder send bus with `openField`, `urbanCanyon`, `alley`, `interior`, `storm` presets) and `setBusReverbSend` / `setVoiceReverbSend` / `clearVoiceReverbSend` / `setReverbParams`.
+  - Added `MasterLimiter` (envelope peak limiter + soft `tanh` ceiling replacing hard clipping on master output, `setLimiterEnabled`) and anti-click `AudioMixer.fadeOut(VoiceId, seconds)`.
 - **`RenderState` depth bias fields (`engine.gpu.pipeline`, `engine.scene.pipeline_warmup`).**
   - Added optional `depthBias` (`int = 0`), `depthBiasSlopeScale` (`float = 0.0f`), and `depthBiasClamp` (`float = 0.0f`) fields to `RenderState` (forwarded directly to `WGPUDepthStencilState`; positive values pull geometry toward the camera in reverse-Z) and printed non-zero values in `PipelineKey` descriptions.
 - **Per-chunk terrain LOD0 preservation (`engine.terrain.chunks`, `assets/shaders/common/terrain_common.wgsl`).**
