@@ -9,11 +9,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
+- **`RenderState` depth bias fields (`engine.gpu.pipeline`, `engine.scene.pipeline_warmup`).**
+  - Added optional `depthBias` (`int = 0`), `depthBiasSlopeScale` (`float = 0.0f`), and `depthBiasClamp` (`float = 0.0f`) fields to `RenderState` (forwarded directly to `WGPUDepthStencilState`; positive values pull geometry toward the camera in reverse-Z) and printed non-zero values in `PipelineKey` descriptions.
 - **Optional sky gradient override (`Scene3DTextured.setSkyGradient` / `clearSkyGradient`, `SkyIblParams`, `sky_eval.wgsl`, `sky.wgsl`, `ibl_sky_cs.wgsl`).**
   - Added neutral-by-default linear-HDR `zenith` / `mid` / `horizon` override colors (`blend` weight), sky-dome fog blend scale (`fogMix`, default `1.0`), and mid-sky transition height (`midHeight`, `<= 0` uses default `0.36`) to `FrameUniforms` (`FRAME_UNIFORMS_SIZE` 1024 → 1072 bytes) and `DynamicIbl` (`PARAMS_SIZE` 64 → 112 bytes), keeping procedural clouds, sun/moon/stars, and reflections synchronized.
 
 ### Changed
 
+- **Reverse-Z `depth32Float` main scene depth buffer (`engine.gpu.*`, `engine.math.*`, `engine.scene.camera`, `engine.terrain.renderer`, `engine.water.renderer`, `engine.devtools.*`, `engine.graphics.sprite`, `assets/shaders/*`).**
+  - Added `Mat4.perspectiveReversed` and switched `Camera.projection()` / `Camera.viewProjection()`, `PostSceneCamera`, `ClusteredLightCuller`, `Renderer.sceneDepthFormat()` (`depth32Float`, clear `0.0`, compare `greater`/`greaterEqual`), main-pass pipelines, and 8 depth-reading WGSL shaders (`sky.wgsl`, `common/post_scene.wgsl`, `gtao.wgsl`, `volumetric.wgsl`, `textured3d_pbr.wgsl`, `common/water_env.wgsl`, `water_surface.wgsl`, `clustered_cull_cs.wgsl`) to reverse-Z while keeping shadow maps forward-Z.
+  - Made `Frustum.fromViewProj` and `screenToWorldRay` auto-detect reverse-Z perspective (`inv.m[11] > 0`), updated `world_oracle` `offNear`/`offFar` checks, added `sceneIsSky(depth)` in `common/post_scene.wgsl`, and added the `depthbias` check to `render-check`.
 - **Gamepad boot scan & higher `InputMap` action cap (`engine.app`, `engine.platform.input_map`).**
   - `App.create` now calls `app.input.gamepads.scanExisting()` immediately after `Window.create` initializes `SDL_INIT_GAMEPAD`, so already-connected controllers are detected on frame 0.
   - Raised `InputMap.MAX_ACTIONS` from `32` to `64` (still `isPod!InputMap`) with a regression unittest covering 40 actions.

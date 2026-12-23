@@ -877,12 +877,12 @@ private void projectWorldAabb(
         return;
     }
     if (maxZ < 0.0f) {
-        er.visibility = VisibilityStatus.offNear;
+        er.visibility = VisibilityStatus.offFar;
         er.coveragePct = 0.0f;
         return;
     }
     if (minZ > 1.0f) {
-        er.visibility = VisibilityStatus.offFar;
+        er.visibility = VisibilityStatus.offNear;
         er.coveragePct = 0.0f;
         return;
     }

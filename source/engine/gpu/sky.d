@@ -44,9 +44,9 @@ struct SkyRenderer {
         fs.targets = &target;
 
         WGPUDepthStencilState depth;
-        depth.format = WGPUTextureFormat.depth24Plus;
+        depth.format = Renderer.sceneDepthFormat();
         depth.depthWriteEnabled = WGPUOptionalBool.false_;
-        depth.depthCompare = WGPUCompareFunction.lessEqual;
+        depth.depthCompare = Renderer.SCENE_DEPTH_COMPARE_EQUAL;
 
         WGPURenderPipelineDescriptor pd;
         pd.layout = r.pipelineLayout;

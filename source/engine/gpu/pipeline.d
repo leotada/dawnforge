@@ -142,9 +142,9 @@ Pipeline3D createPipeline3D(WGPUDevice device, WGPUTextureFormat surfaceFormat) 
 
     // Depth stencil
     WGPUDepthStencilState depthState;
-    depthState.format = WGPUTextureFormat.depth24Plus;
+    depthState.format = WGPUTextureFormat.depth32Float;
     depthState.depthWriteEnabled = WGPUOptionalBool.true_;
-    depthState.depthCompare = WGPUCompareFunction.less;
+    depthState.depthCompare = WGPUCompareFunction.greater;
 
     // Render pipeline
     WGPURenderPipelineDescriptor pipeDesc;
@@ -252,9 +252,9 @@ Pipeline3D createColoredPipeline3D(WGPUDevice device, WGPUTextureFormat surfaceF
 
     // Depth stencil
     WGPUDepthStencilState depthState;
-    depthState.format = WGPUTextureFormat.depth24Plus;
+    depthState.format = WGPUTextureFormat.depth32Float;
     depthState.depthWriteEnabled = WGPUOptionalBool.true_;
-    depthState.depthCompare = WGPUCompareFunction.less;
+    depthState.depthCompare = WGPUCompareFunction.greater;
 
     // Render pipeline
     WGPURenderPipelineDescriptor pipeDesc;
@@ -818,9 +818,9 @@ private WGPURenderPipeline createTexturedDrawPipelineWithAttrs(
     if (fragState.constantCount > 0) fragState.constants = constants.ptr;
 
     WGPUDepthStencilState depthState;
-    depthState.format = WGPUTextureFormat.depth24Plus;
+    depthState.format = WGPUTextureFormat.depth32Float;
     depthState.depthWriteEnabled = state.depthWrite ? WGPUOptionalBool.true_ : WGPUOptionalBool.false_;
-    depthState.depthCompare = state.depthEqual ? WGPUCompareFunction.lessEqual : WGPUCompareFunction.less;
+    depthState.depthCompare = state.depthEqual ? WGPUCompareFunction.greaterEqual : WGPUCompareFunction.greater;
     depthState.depthBias = state.depthBias;
     depthState.depthBiasSlopeScale = state.depthBiasSlopeScale;
     depthState.depthBiasClamp = state.depthBiasClamp;
@@ -948,9 +948,9 @@ bool reloadColoredPipeline3D(ref Pipeline3D pipe, WGPUDevice device, WGPUTexture
     fragState.targets = &colorTarget;
 
     WGPUDepthStencilState depthState;
-    depthState.format = WGPUTextureFormat.depth24Plus;
+    depthState.format = WGPUTextureFormat.depth32Float;
     depthState.depthWriteEnabled = WGPUOptionalBool.true_;
-    depthState.depthCompare = WGPUCompareFunction.less;
+    depthState.depthCompare = WGPUCompareFunction.greater;
 
     WGPURenderPipelineDescriptor pipeDesc;
     pipeDesc.layout = pipe.pipelineLayout;

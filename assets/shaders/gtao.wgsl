@@ -31,8 +31,8 @@ fn vs_main(@builtin(vertex_index) vi: u32) -> @builtin(position) vec4<f32> {
 }
 
 fn linearize(d: f32) -> f32 {
-    if (d >= 1.0) { return FAR_AWAY; }
-    return p.proj.z * p.proj.w / (p.proj.w - d * (p.proj.w - p.proj.z));
+    if (d <= 0.0) { return FAR_AWAY; }
+    return p.proj.z * p.proj.w / (p.proj.z + d * (p.proj.w - p.proj.z));
 }
 
 // Full-resolution pixel position (texel centers at .5) of an AO texel.
@@ -207,7 +207,7 @@ fn finalAo(pixel: vec2<f32>) -> f32 {
     let div = i32(p.b.z);
     let fp = vec2<i32>(pixel);
     let d = textureLoad(depthTex, fp, 0);
-    if (d >= 1.0) { return 1.0; }
+    if (d <= 0.0) { return 1.0; }
     if (div <= 1) { return aoLoad(fp); }
     // Depth-aware upsample of the four nearest half-resolution texels.
     let z = linearize(d);

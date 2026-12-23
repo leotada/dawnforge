@@ -142,12 +142,12 @@ void computeClusterViewAabb(uint tx, uint ty, uint tz, ref const Mat4 invProj,
     }
 
     immutable Vec3[4] nearCorners = [
-        unproj(x0, yBot, 0.0f), unproj(x1, yBot, 0.0f),
-        unproj(x0, yTop, 0.0f), unproj(x1, yTop, 0.0f),
-    ];
-    immutable Vec3[4] farCorners = [
         unproj(x0, yBot, 1.0f), unproj(x1, yBot, 1.0f),
         unproj(x0, yTop, 1.0f), unproj(x1, yTop, 1.0f),
+    ];
+    immutable Vec3[4] farCorners = [
+        unproj(x0, yBot, 0.0f), unproj(x1, yBot, 0.0f),
+        unproj(x0, yTop, 0.0f), unproj(x1, yTop, 0.0f),
     ];
 
     aabbMin = Vec3(float.max, float.max, float.max);
@@ -357,7 +357,7 @@ struct ClusteredLightCuller {
 
         ClusterCullUniforms u;
         u.viewMatrix = Mat4.lookAt(camera.position, camera.target, camera.up).m;
-        u.invProj = Mat4.perspective(camera.fovY, camera.aspect, camera.near, camera.far).inverse().m;
+        u.invProj = Mat4.perspectiveReversed(camera.fovY, camera.aspect, camera.near, camera.far).inverse().m;
         u.nearZ = camera.near > 0.001f ? camera.near : 0.001f;
         u.farZ = camera.far > u.nearZ + 0.1f ? camera.far : u.nearZ + 0.1f;
         u.pointCount = pointCount;
@@ -488,7 +488,7 @@ struct ClusteredLightCuller {
     import std.math : PI;
     immutable float nearZ = 0.5f;
     immutable float farZ = 200.0f;
-    immutable invProj = Mat4.perspective(cast(float)(PI / 3.0), 16.0f / 9.0f, nearZ, farZ).inverse();
+    immutable invProj = Mat4.perspectiveReversed(cast(float)(PI / 3.0), 16.0f / 9.0f, nearZ, farZ).inverse();
 
     Vec3 bMin, bMax;
     // Center tile at slice 5

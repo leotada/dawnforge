@@ -104,7 +104,7 @@ For detailed multiplatform architecture, see [multiplatform-and-shaders.md](mult
 ### Frame Loop
 
 ```
-1. beginFrame → offscreen HDR render pass (rgba16float + depth24Plus)
+1. beginFrame → offscreen HDR render pass (rgba16float + depth32Float reverse-Z, clear 0.0)
 2.   Scene3D / Scene3DTextured / GizmoRenderer (and optional HDR SpriteRenderer) draw into HDR target
 3. resolvePost → end HDR pass
 4.   bloom pass (threshold / downsample / upsample) when enabled
@@ -122,7 +122,7 @@ The renderer splits each frame across two color spaces and formats:
 
 | Pass | Frame State | Color Format | Depth | Purpose & Renderers |
 |:---|:---|:---|:---|:---|
-| **HDR Scene Pass** | `frame.postResolved == false` (between `beginFrame` and `resolvePost`) | `WGPUTextureFormat.rgba16Float` (linear HDR) | `depth24Plus` | Linear scene lighting, values `> 1.0` for emissive glow and bloom. Runs `Scene3D`, `Scene3DTextured`, `GizmoRenderer`, and optionally `SpriteRenderer` (`hdrAlpha` / `hdrAdditive`). |
+| **HDR Scene Pass** | `frame.postResolved == false` (between `beginFrame` and `resolvePost`) | `WGPUTextureFormat.rgba16Float` (linear HDR) | `depth32Float` (reverse-Z) | Linear scene lighting, values `> 1.0` for emissive glow and bloom. Runs `Scene3D`, `Scene3DTextured`, `GizmoRenderer`, and optionally `SpriteRenderer` (`hdrAlpha` / `hdrAdditive`). |
 | **LDR Present Pass** | `frame.postResolved == true` (between `resolvePost` and `endFrame`) | Swapchain (`bgra8Unorm` / `rgba8Unorm`) | None | Post-processed display image (`[0.0, 1.0]`). Runs `UiBatchRenderer`, `TextRenderer`, and optionally `SpriteRenderer` (`ldrAlpha` / `ldrAdditive`) when crisp UI/2D colors without bloom or tone-map compression are desired. |
 
 `PostProcessor` (`engine/gpu/post.d`) bridges the two passes inside `resolvePost`, converting the `rgba16Float` scene buffer into the swapchain format (with optional custom `PostStage.beforeTonemap`, `afterTonemap`, and `afterUi` passes).
@@ -135,7 +135,7 @@ Pipeline for colored 3D geometry with instanced rendering:
 
 - **Vertex buffer 0** — geometry: `float32x3 position + float32x3 normal` (stride=24)
 - **Vertex buffer 1** — instances: `4×float32x4` model matrix columns (stride=64, step=instance)
-- **Depth** — depth24Plus, depthWriteEnabled, depthCompare=less
+- **Depth** — depth32Float (reverse-Z: `1 = near`, `0 = far`, clear `0.0`), depthWriteEnabled, depthCompare=greater (`greaterEqual` on redraws / sky). `RenderState` exposes `depthBias`, `depthBiasSlopeScale`, and `depthBiasClamp` (positive values pull geometry toward the camera in reverse-Z). Shadows remain forward-Z `depth32Float` (`less`, clear `1.0`).
 - **Primitive** — triangleList, CCW front face, back-face culling
 - **Shader** — WGSL with VP × model transformation and directional N·L lighting
 
@@ -145,7 +145,7 @@ Pipeline for bitmap text (FPS overlay, debug text):
 
 - **Vertex buffer** — `float32x2 position + float32x2 texcoord` (stride=16)
 - **Blend** — srcAlpha / oneMinusSrcAlpha (alpha blending)
-- **Depth** — depth24Plus, depthWrite=false, depthCompare=always (overlay)
+- **Depth** — depth32Float, depthWrite=false, depthCompare=always (overlay)
 - **Font atlas** — 128×48 R8Unorm texture, 8×8 CP437 glyphs (ASCII 32-127)
 - **Shader** — WGSL with screen size uniform, sampler + texture binding
 
@@ -156,7 +156,7 @@ Pipeline for batched, sorted 2D sprites (`engine/graphics/sprite.d`):
 - **Vertex buffer 0** — unit quad `float32x2 unitPos` in `[0, 1]²` (stride=8, 6 `uint16` indices)
 - **Vertex buffer 1** — per-instance `SpriteInstance` (stride=64, `step=instance`): `posSize` (`vec4f`), `uvRect` (`vec4f`), `color` (`vec4f`), `originSinCos` (`vec4f`)
 - **Bind group (`@group(0)`)** — `binding 0` = 64-byte `Mat4 viewProj` uniform, `binding 1` = `nearest` or `linear` clamp sampler, `binding 2` = `texture_2d<f32>`
-- **Four pipeline variants** — `ldrAlpha` / `ldrAdditive` targeting swapchain format with no depth attachment (`frame.postResolved == true`), and `hdrAlpha` / `hdrAdditive` targeting `Renderer.sceneFormat()` (`rgba16Float`) with `depth24Plus`, `depthWriteEnabled = false`, `depthCompare = always` (`frame.postResolved == false`)
+- **Four pipeline variants** — `ldrAlpha` / `ldrAdditive` targeting swapchain format with no depth attachment (`frame.postResolved == true`), and `hdrAlpha` / `hdrAdditive` targeting `Renderer.sceneFormat()` (`rgba16Float`) with `depth32Float`, `depthWriteEnabled = false`, `depthCompare = always` (`frame.postResolved == false`)
 - **Sorting & Coalescing** — in-place `@nogc` ShellSort over `Pod!SpriteCmd` indices by `(layer, zOrder, sequence)`, merging consecutive runs with matching `(viewKey, blend, filter)` into single `drawIndexed(6, runCount)` calls
 
 

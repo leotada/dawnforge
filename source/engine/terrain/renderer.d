@@ -480,9 +480,9 @@ struct TerrainRenderer {
         foreach (ref c; constants) c.value = 1;
         fst.constants = constants.ptr;
         WGPUDepthStencilState depth;
-        depth.format = WGPUTextureFormat.depth24Plus;
+        depth.format = Renderer.sceneDepthFormat();
         depth.depthWriteEnabled = WGPUOptionalBool.true_;
-        depth.depthCompare = WGPUCompareFunction.less;
+        depth.depthCompare = Renderer.SCENE_DEPTH_COMPARE;
 
         WGPURenderPipelineDescriptor pd;
         pd.layout = mainPipeLayout;

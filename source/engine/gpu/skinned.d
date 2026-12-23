@@ -226,9 +226,9 @@ struct SkinnedRenderer {
         fs.targets = &ct;
 
         WGPUDepthStencilState ds;
-        ds.format = WGPUTextureFormat.depth24Plus;
+        ds.format = WGPUTextureFormat.depth32Float;
         ds.depthWriteEnabled = WGPUOptionalBool.true_;
-        ds.depthCompare = WGPUCompareFunction.less;
+        ds.depthCompare = WGPUCompareFunction.greater;
 
         WGPURenderPipelineDescriptor pd;
         pd.layout = pipe.pipelineLayout;

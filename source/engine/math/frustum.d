@@ -10,8 +10,9 @@ import engine.math.vec : Vec3, Vec4;
 /**
  * Six inward-facing planes (`dot(n, p) + d >= 0` is inside), extracted with
  * Gribb–Hartmann from a column-major view-projection matrix for WebGPU clip
- * space (`z ∈ [0, 1]`): the near plane is row 2 alone and the far plane is
- * row 3 − row 2. Works for perspective and orthographic (light) matrices.
+ * space (`z ∈ [0, 1]`). Detects reverse-Z perspective (`inv.m[11] > 0`) so
+ * `Plane.near` and `Plane.far` stay accurate for both camera (reverse-Z) and
+ * shadow / orthographic (forward-Z) matrices.
  */
 struct Frustum {
     enum Plane : uint { left, right, bottom, top, near, far }
@@ -28,20 +29,22 @@ pure nothrow @nogc:
             return Vec4(vp.m[i], vp.m[4 + i], vp.m[8 + i], vp.m[12 + i]);
         }
         immutable r0 = row(0), r1 = row(1), r2 = row(2), r3 = row(3);
+        // Compute inverse first so we can distinguish reverse-Z perspective (`inv.m[11] > 0`).
+        immutable inv = vp.inverse();
+        immutable bool revZ = inv.m[11] > 0.0f;
         Frustum f;
         f.planes[Plane.left]   = r3 + r0;
         f.planes[Plane.right]  = r3 - r0;
         f.planes[Plane.bottom] = r3 + r1;
         f.planes[Plane.top]    = r3 - r1;
-        f.planes[Plane.near]   = r2;
-        f.planes[Plane.far]    = r3 - r2;
+        f.planes[Plane.near]   = revZ ? (r3 - r2) : r2;
+        f.planes[Plane.far]    = revZ ? r2 : (r3 - r2);
         foreach (ref p; f.planes) {
             import core.math : sqrt;
             immutable len = sqrt(p.x * p.x + p.y * p.y + p.z * p.z);
             if (len > 0) p = p * (1.0f / len);
         }
         // Corner box: unproject the 8 NDC corners.
-        immutable inv = vp.inverse();
         foreach (ix; 0 .. 2) foreach (iy; 0 .. 2) foreach (iz; 0 .. 2) {
             immutable c = inv * Vec4(ix ? 1.0f : -1.0f, iy ? 1.0f : -1.0f, iz ? 1.0f : 0.0f, 1.0f);
             if (c.w != 0)
@@ -137,4 +140,18 @@ pure nothrow @nogc:
     assert(!f.containsPoint(Vec3(11, 0, 0)));
     assert(!f.containsPoint(Vec3(0, 31, 0)));   // above the light (before near)
     assert(!f.containsPoint(Vec3(0, -30, 0)));  // beyond far
+}
+
+@("frustum.perspectiveForwardZ") unittest {
+    // Shadow-style forward-Z perspective matrix must still orient near/far planes properly.
+    auto vp = Mat4.perspective(1.0f, 1.0f, 0.5f, 100.0f)
+            * Mat4.lookAt(Vec3(0, 0, 0), Vec3(0, 0, -1), Vec3(0, 1, 0));
+    auto f = Frustum.fromViewProj(vp);
+    assert(f.containsPoint(Vec3(0, 0, -10)));
+    assert(!f.containsPoint(Vec3(0, 0, -0.1f)));
+    assert(!f.containsPoint(Vec3(0, 0, -150)));
+    assert(f.distance(Frustum.Plane.near, Vec3(0, 0, -0.5f)) > -1e-3f
+        && f.distance(Frustum.Plane.near, Vec3(0, 0, -0.5f)) < 1e-3f);
+    assert(f.distance(Frustum.Plane.far, Vec3(0, 0, -100.0f)) > -1e-2f
+        && f.distance(Frustum.Plane.far, Vec3(0, 0, -100.0f)) < 1e-2f);
 }

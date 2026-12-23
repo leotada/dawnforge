@@ -603,9 +603,9 @@ private WGPURenderPipeline createSurfacePipeline(WGPUDevice dev, WGPUPipelineLay
     fst.targets = &target;
 
     WGPUDepthStencilState depth;
-    depth.format = WGPUTextureFormat.depth24Plus;
+    depth.format = Renderer.sceneDepthFormat();
     depth.depthWriteEnabled = WGPUOptionalBool.true_;
-    depth.depthCompare = WGPUCompareFunction.less;
+    depth.depthCompare = Renderer.SCENE_DEPTH_COMPARE;
 
     WGPURenderPipelineDescriptor d;
     d.layout = layout;

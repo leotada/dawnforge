@@ -36,8 +36,12 @@ pure nothrow @nogc:
         target   = tgt;
     }
 
+    /// Perspective projection matrix (WebGPU reverse-Z: near → 1, far → 0).
+    Mat4 projection() const {
+        return Mat4.perspectiveReversed(fovY, aspect, near, far);
+    }
+
     Mat4 viewProjection() const {
-        return Mat4.perspective(fovY, aspect, near, far)
-             * Mat4.lookAt(position, target, up);
+        return projection() * Mat4.lookAt(position, target, up);
     }
 }

@@ -197,6 +197,14 @@ struct Renderer {
         return SCENE_COLOR_FORMAT;
     }
 
+    /// Format and reverse-Z state used by the main scene depth buffer (shadows stay forward-Z).
+    static WGPUTextureFormat sceneDepthFormat() pure nothrow @nogc {
+        return WGPUTextureFormat.depth32Float;
+    }
+    enum float SCENE_DEPTH_CLEAR = 0.0f;
+    enum WGPUCompareFunction SCENE_DEPTH_COMPARE = WGPUCompareFunction.greater;
+    enum WGPUCompareFunction SCENE_DEPTH_COMPARE_EQUAL = WGPUCompareFunction.greaterEqual;
+
     /// Forward shader hot-reloading to the PostProcessor.
     bool reloadPostShader(scope const(char)[] shaderName, scope const(char)[] newWgsl) nothrow @nogc {
         return post.reloadShader(shaderName, newWgsl);
@@ -252,10 +260,10 @@ struct Renderer {
             desc.usage     = WGPUTextureUsage.renderAttachment | WGPUTextureUsage.textureBinding;
             desc.dimension = WGPUTextureDimension.dim2D;
             desc.size      = WGPUExtent3D(rtW, rtH, 1);
-            desc.format    = WGPUTextureFormat.depth24Plus;
+            desc.format    = sceneDepthFormat();
             depthTexture = wgpuDeviceCreateTexture(device, &desc);
             WGPUTextureViewDescriptor viewDesc;
-            viewDesc.format    = WGPUTextureFormat.depth24Plus;
+            viewDesc.format    = sceneDepthFormat();
             viewDesc.dimension = WGPUTextureViewDimension.dim2D;
             viewDesc.aspect    = WGPUTextureAspect.depthOnly;
             depthView = wgpuTextureCreateView(depthTexture, &viewDesc);
@@ -561,7 +569,7 @@ struct Renderer {
                 dAtt.view = opaqueDepthView_;
                 dAtt.depthLoadOp = WGPULoadOp.clear;
                 dAtt.depthStoreOp = WGPUStoreOp.store;
-                dAtt.depthClearValue = 1.0f;
+                dAtt.depthClearValue = SCENE_DEPTH_CLEAR;
 
                 WGPURenderPassDescriptor rpd;
                 rpd.colorAttachmentCount = 0;
@@ -638,7 +646,7 @@ struct Renderer {
         depthAtt.view            = depthView;
         depthAtt.depthLoadOp     = WGPULoadOp.clear;
         depthAtt.depthStoreOp    = WGPUStoreOp.store;
-        depthAtt.depthClearValue = 1.0f;
+        depthAtt.depthClearValue = SCENE_DEPTH_CLEAR;
         passDesc.depthStencilAttachment = &depthAtt;
 
         auto pass = wgpuCommandEncoderBeginRenderPass(encoder, &passDesc);

@@ -115,7 +115,7 @@ struct PostSceneCamera {
     static PostSceneCamera make(ref const Camera c, float[4] viewport, float time) pure nothrow @nogc {
         PostSceneCamera s;
         immutable view = Mat4.lookAt(c.position, c.target, c.up);
-        immutable proj = Mat4.perspective(c.fovY, c.aspect, c.near, c.far);
+        immutable proj = c.projection();
         immutable vp = proj * view;
         s.view = view.m;
         s.proj = proj.m;

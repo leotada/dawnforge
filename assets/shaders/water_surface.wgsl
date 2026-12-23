@@ -410,7 +410,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
 
     if (enableRefraction) {
         let rawBgDepth = textureLoad(sceneDepthMap, centerPix, 0);
-        let bgLinZ = select(linearizeDepth(rawBgDepth, nearZ, farZ), waterLinZ + 6.0, rawBgDepth >= 0.9995);
+        let bgLinZ = select(linearizeDepth(rawBgDepth, nearZ, farZ), waterLinZ + 6.0, rawBgDepth <= 0.0);
         rawRayThickness = max(bgLinZ - waterLinZ, 0.0);
         verticalDepth = rawRayThickness * max(abs(V.y), 0.22);
 
@@ -418,7 +418,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         let refrUv = clamp(baseUv + N.xz * refractScale, vec2<f32>(0.002), vec2<f32>(0.998));
         let refrPix = clamp(vec2<i32>(refrUv * dimsF), vec2<i32>(0), depthDims - vec2<i32>(1));
         let refrRawDepth = textureLoad(sceneDepthMap, refrPix, 0);
-        let refrLinZ = select(linearizeDepth(refrRawDepth, nearZ, farZ), waterLinZ + 6.0, refrRawDepth >= 0.9995);
+        let refrLinZ = select(linearizeDepth(refrRawDepth, nearZ, farZ), waterLinZ + 6.0, refrRawDepth <= 0.0);
 
         // Reject refracted pixels belonging to foreground geometry sitting above the water surface.
         let validRefr = refrLinZ >= waterLinZ - 0.02;
@@ -645,7 +645,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
             }
             let sPix = clamp(vec2<i32>(uv * dimsF), vec2<i32>(0), depthDims - vec2<i32>(1));
             let sRawZ = textureLoad(sceneDepthMap, sPix, 0);
-            if (sRawZ < 0.9992) {
+            if (sRawZ > 0.0) {
                 let sceneLin = linearizeDepth(sRawZ, nearZ, farZ);
                 let rayLin = linearizeDepth(ndc.z, nearZ, farZ);
                 let diff = rayLin - sceneLin;
@@ -663,7 +663,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
                         let mRawZ = textureLoad(sceneDepthMap, mPix, 0);
                         let mSceneLin = linearizeDepth(mRawZ, nearZ, farZ);
                         let mRayLin = linearizeDepth(mNdc.z, nearZ, farZ);
-                        if (mRayLin > mSceneLin && mRawZ < 0.9992) {
+                        if (mRayLin > mSceneLin && mRawZ > 0.0) {
                             hi = mid;
                             bestUv = mUv;
                         } else {

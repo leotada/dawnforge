@@ -157,15 +157,15 @@ fn cs_cull(
         let yTop = 1.0 - v0 * 2.0;
         let yBot = 1.0 - v1 * 2.0;
 
-        let n00 = unprojectCorner(vec2<f32>(x0, yBot), 0.0);
-        let n10 = unprojectCorner(vec2<f32>(x1, yBot), 0.0);
-        let n01 = unprojectCorner(vec2<f32>(x0, yTop), 0.0);
-        let n11 = unprojectCorner(vec2<f32>(x1, yTop), 0.0);
+        let n00 = unprojectCorner(vec2<f32>(x0, yBot), 1.0);
+        let n10 = unprojectCorner(vec2<f32>(x1, yBot), 1.0);
+        let n01 = unprojectCorner(vec2<f32>(x0, yTop), 1.0);
+        let n11 = unprojectCorner(vec2<f32>(x1, yTop), 1.0);
 
-        let f00 = unprojectCorner(vec2<f32>(x0, yBot), 1.0);
-        let f10 = unprojectCorner(vec2<f32>(x1, yBot), 1.0);
-        let f01 = unprojectCorner(vec2<f32>(x0, yTop), 1.0);
-        let f11 = unprojectCorner(vec2<f32>(x1, yTop), 1.0);
+        let f00 = unprojectCorner(vec2<f32>(x0, yBot), 0.0);
+        let f10 = unprojectCorner(vec2<f32>(x1, yBot), 0.0);
+        let f01 = unprojectCorner(vec2<f32>(x0, yTop), 0.0);
+        let f11 = unprojectCorner(vec2<f32>(x1, yTop), 0.0);
 
         let c0 = mix(n00, f00, t0);
         let c1 = mix(n10, f10, t0);

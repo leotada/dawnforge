@@ -1,5 +1,5 @@
 // Scene inputs of a post pass (PostPassDesc.sceneInputs), @group(1).
-// Depth is the scene depth buffer (0 = near, 1 = far / nothing drawn).
+// Depth is the scene depth buffer (reverse-Z: 1 = near, 0 = far / nothing drawn).
 // View space looks down -Z; `uv` is the pass's 0..1 coordinate, y down.
 struct SceneCamera {
     view: mat4x4<f32>,
@@ -35,11 +35,14 @@ fn sceneDepthAt(p: vec2<i32>) -> f32 {
 
 fn sceneDepth(uv: vec2<f32>) -> f32 { return sceneDepthAt(scenePixel(uv)); }
 
+// True where nothing was drawn (reverse-Z clear value is 0).
+fn sceneIsSky(depth: f32) -> bool { return depth <= 0.0; }
+
 // Positive distance along the view axis.
 fn sceneLinearDepth(depth: f32) -> f32 {
     let n = sceneCamera.planes.x;
     let f = sceneCamera.planes.y;
-    return n * f / (f - depth * (f - n));
+    return n * f / max(n + depth * (f - n), 1e-6);
 }
 
 // NDC of a depth-buffer pixel position (texel centers are at .5).

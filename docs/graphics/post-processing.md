@@ -63,7 +63,7 @@ app.renderer.addPostPass(composite);
 | Available with `sceneInputs` (`common/post_scene.wgsl`, `@group(1)`) | |
 |:---|:---|
 | `sceneCamera` | `view`, `proj`, `viewProj` and their inverses, `position` (w = `setTime` seconds), `planes` (near, far, z = 1 when a scene was drawn this frame), `viewport` |
-| `sceneDepthTex`, `sceneDepth(uv)`, `sceneDepthAt(pixel)` | scene depth, 1 = nothing drawn |
+| `sceneDepthTex`, `sceneDepth(uv)`, `sceneDepthAt(pixel)`, `sceneIsSky(depth)` | reverse-Z scene depth (`1 = near`, `0 = far / nothing drawn`) |
 | `sceneLinearDepth(depth)` | distance along the view axis |
 | `sceneViewPosition(pixel)`, `sceneWorldPosition(pixel)` | position of a depth texel (`scenePixel(uv)`) |
 | `sceneViewNormal(pixel)`, `sceneWorldNormal(pixel)` | normal rebuilt from depth: on each axis the neighbor closest in depth. Geometric only, flat per triangle, no normal maps |
@@ -73,7 +73,7 @@ app.renderer.addPostPass(composite);
 - `inputs` must be written by a pass added earlier; otherwise `addPostPass` returns 0. A disabled writer leaves its last content, and a removed one reads as black.
 - Target formats: `r8Unorm`, `rg8Unorm`, `rgba8Unorm`, `r16Float`, `rg16Float`, `rgba16Float`. Up to 8 targets, created on first use and recreated on resize.
 - The depth is the final scene depth: transparent surfaces that do not write depth are not in it. In `afterUi` it is still the 3D scene's.
-- With several scenes in a frame, the camera is the last one ended. World positions lose precision far from the origin (32-bit matrices, 24-bit depth).
+- With several scenes in a frame, the camera is the last one ended. World positions use 32-bit matrices and a reverse-Z `depth32Float` depth buffer for uniform open-world precision.
 - Cost when unused: none. `gpu.post.customBeforeTonemap`, `gpu.post.customAfterTonemap` and `gpu.post.afterUi` time the passes.
 
 Verification: `dub run --config=render-check -- --check=passinputs`.

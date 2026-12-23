@@ -151,7 +151,7 @@ fn engineDissolveNoise(x: vec3<f32>) -> f32 {
 }
 
 fn linearizeSceneDepth(z: f32, nearZ: f32, farZ: f32) -> f32 {
-    return (nearZ * farZ) / max(farZ - z * (farZ - nearZ), 1e-4);
+    return (nearZ * farZ) / max(nearZ + z * (farZ - nearZ), 1e-4);
 }
 
 /// Two frames of a flipbook atlas, `uvA` and `uvB` in atlas space.
@@ -373,7 +373,7 @@ fn evalScreenSpaceReflection(worldPos: vec3<f32>, R: vec3<f32>, roughness: f32) 
         }
         let sPix = clamp(vec2<i32>(uv * dimsF), vec2<i32>(0), depthDims - vec2<i32>(1));
         let sRawZ = textureLoad(opaqueSceneDepthMap, sPix, 0);
-        if (sRawZ < 0.9995) {
+        if (sRawZ > 0.0) {
             let sceneLin = linearizeSceneDepth(sRawZ, nearZ, farZ);
             let rayLin = linearizeSceneDepth(ndc.z, nearZ, farZ);
             let diff = rayLin - sceneLin;
@@ -390,7 +390,7 @@ fn evalScreenSpaceReflection(worldPos: vec3<f32>, R: vec3<f32>, roughness: f32) 
                     let mRawZ = textureLoad(opaqueSceneDepthMap, mPix, 0);
                     let mSceneLin = linearizeSceneDepth(mRawZ, nearZ, farZ);
                     let mRayLin = linearizeSceneDepth(mNdc.z, nearZ, farZ);
-                    if (mRayLin > mSceneLin && mRawZ < 0.9995) {
+                    if (mRayLin > mSceneLin && mRawZ > 0.0) {
                         hi = mid;
                         bestUv = mUv;
                     } else {

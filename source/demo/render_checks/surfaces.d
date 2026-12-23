@@ -325,4 +325,80 @@ bool checkAntiTiling(ref App app) {
     return ok;
 }
 
+/// Reverse-Z `depth32Float` keeps 1.5 cm separations crisp at 120 m (`near=0.1, far=650`),
+/// and `RenderState.depthBias` resolves exact coplanar overlays cleanly.
+bool checkDepthBias(ref App app) {
+    auto scene = Scene3DTextured.create(app.gpu, 32, false);
+    scope(exit) scene.destroy();
+    auto sampler = Sampler.create(app.gpu, TextureFilter.nearest, TextureWrap.clamp);
+    scope(exit) sampler.destroy();
+    auto white = Texture.solid(app.gpu, 255, 255, 255);
+    scope(exit) white.destroy();
+    auto plane = TexMesh.quad(app.gpu);
+    scope(exit) plane.destroy();
+    auto post = neutralPost();
+    post.outputTransfer = OutputTransfer.srgb;
+    app.renderer.postSettings() = post;
+
+    MaterialParams redP;
+    redP.flags = MaterialFlags.unlit;
+    redP.baseColor = [1.0f, 0.0f, 0.0f];
+    auto ground = Material.create(app.gpu, scene.materialLayout(), sampler, white, redP, null, null, null, null);
+    scope(exit) ground.destroy();
+    ground.renderState = RenderState(BlendMode.opaque, true, false, false);
+
+    MaterialParams greenP;
+    greenP.flags = MaterialFlags.unlit;
+    greenP.baseColor = [0.0f, 1.0f, 0.0f];
+    auto overlayNoBias = Material.create(app.gpu, scene.materialLayout(), sampler, white, greenP, null, null, null, null);
+    scope(exit) overlayNoBias.destroy();
+    overlayNoBias.renderState = RenderState(BlendMode.opaque, true, false, false);
+
+    auto overlayBiased = Material.create(app.gpu, scene.materialLayout(), sampler, white, greenP, null, null, null, null);
+    scope(exit) overlayBiased.destroy();
+    overlayBiased.renderState = RenderState(BlendMode.opaque, true, false, false, 4, 1.0f, 0.0f);
+
+    Camera cam = Camera.create(0.75f, WIN_W, WIN_H, 0.1f, 650.0f);
+    cam.lookAt(Vec3(0.0f, 22.0f, 120.0f), Vec3(0.0f, 0.0f, 0.0f));
+
+    uint greenWins(ref const Shot s, out uint redHits) {
+        uint g = 0;
+        redHits = 0;
+        foreach (y; s.h / 2 - 20 .. s.h / 2 + 20)
+            foreach (x; s.w / 2 - 60 .. s.w / 2 + 60) {
+                immutable r = s.at(x, y, 0), gr = s.at(x, y, 1);
+                if (gr > 200 && r < 40) g++;
+                else if (r > 200 && gr < 40) redHits++;
+            }
+        return g;
+    }
+
+    bool ok = true;
+    // (a) 0.015 m separation at 120 m with near=0.1, far=650 (no bias needed under reverse-Z depth32Float).
+    //     Draw green FIRST so it cannot win on draw order alone.
+    auto nearSep = capture(app, "depthbias_revz_sep", (ref FrameContext f) {
+        scene.begin(cam);
+        scene.drawMatrix(plane, overlayNoBias, Mat4.translation(0.0f, 0.015f, 0.0f) * Mat4.scaling(80.0f, 1.0f, 80.0f), Color4(1, 1, 1, 1));
+        scene.drawMatrix(plane, ground, Mat4.scaling(80.0f, 1.0f, 80.0f), Color4(1, 1, 1, 1));
+        scene.end(f);
+    });
+    uint rSep = 0;
+    immutable gSep = nearSep.valid ? greenWins(nearSep, rSep) : 0;
+    writefln("  reverse-Z 0.015m @ 120m: green=%u red=%u", gSep, rSep);
+    ok &= expect(nearSep.valid && gSep == 40 * 120 && rSep == 0, "reverse-Z resolves 1.5 cm separation at 120 m");
+
+    // (b) Strictly coplanar (y = 0) overlay using positive depthBias under reverse-Z, drawn FIRST.
+    auto coplanar = capture(app, "depthbias_coplanar", (ref FrameContext f) {
+        scene.begin(cam);
+        scene.drawMatrix(plane, overlayBiased, Mat4.scaling(80.0f, 1.0f, 80.0f), Color4(1, 1, 1, 1));
+        scene.drawMatrix(plane, ground, Mat4.scaling(80.0f, 1.0f, 80.0f), Color4(1, 1, 1, 1));
+        scene.end(f);
+    });
+    uint rCop = 0;
+    immutable gCop = coplanar.valid ? greenWins(coplanar, rCop) : 0;
+    writefln("  coplanar depthBias=(4, 1.0): green=%u red=%u", gCop, rCop);
+    ok &= expect(coplanar.valid && gCop == 40 * 120 && rCop == 0, "RenderState.depthBias wins strictly coplanar overlay");
+    return ok;
+}
+
 /// Stars are round: every isolated bright blob must be compact (no voxel

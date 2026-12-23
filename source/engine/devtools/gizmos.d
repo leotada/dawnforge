@@ -249,7 +249,7 @@ struct GizmoRenderer {
         // Depth state: use same format as main renderer but disable writes
         // and pass the depth test always — gizmos overlay everything.
         WGPUDepthStencilState depthState;
-        depthState.format            = WGPUTextureFormat.depth24Plus;
+        depthState.format            = Renderer.sceneDepthFormat();
         depthState.depthWriteEnabled = WGPUOptionalBool.false_;
         depthState.depthCompare      = WGPUCompareFunction.always;
 
@@ -328,7 +328,7 @@ struct GizmoRenderer {
         fs.targets     = &ct;
 
         WGPUDepthStencilState depthState;
-        depthState.format            = WGPUTextureFormat.depth24Plus;
+        depthState.format            = Renderer.sceneDepthFormat();
         depthState.depthWriteEnabled = WGPUOptionalBool.false_;
         depthState.depthCompare      = WGPUCompareFunction.always;
 

@@ -35,8 +35,8 @@ fn vs_main(@builtin(vertex_index) vi: u32) -> @builtin(position) vec4<f32> {
 }
 
 fn linearize(d: f32) -> f32 {
-    if (d >= 1.0) { return FAR_AWAY; }
-    return p.proj.z * p.proj.w / (p.proj.w - d * (p.proj.w - p.proj.z));
+    if (d <= 0.0) { return FAR_AWAY; }
+    return p.proj.z * p.proj.w / (p.proj.z + d * (p.proj.w - p.proj.z));
 }
 
 // Full-resolution texel read by a low-resolution texel (center of its block).
@@ -131,7 +131,7 @@ fn fs_march(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let uv = (pixel - p.viewport.xy) / p.viewport.zw;
     if (any(uv < vec2<f32>(-0.05)) || any(uv > vec2<f32>(1.05))) { return vec4<f32>(0.0, 0.0, 0.0, 1.0); }
     let ndc = vec2<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
-    let far = frame.invViewProj * vec4<f32>(ndc, 1.0, 1.0);
+    let far = frame.invViewProj * vec4<f32>(ndc, 0.0, 1.0);
     let dir = normalize(far.xyz / far.w - frame.cameraPos);
     let z = lowDepth(t);
     let tMax = min(z / max(dot(dir, frame.cameraForward), 1e-3), p.b.x);

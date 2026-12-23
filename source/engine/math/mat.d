@@ -86,6 +86,19 @@ pure nothrow @nogc:
         return r;
     }
 
+    /// Perspective projection for WebGPU reverse-Z clip space (near → 1, far → 0).
+    static Mat4 perspectiveReversed(float fovY, float aspect, float near, float far) {
+        Mat4 r;
+        r.m[] = 0;
+        immutable f = 1.0f / tan(fovY * 0.5f);
+        r.m[0]  = f / aspect;
+        r.m[5]  = f;
+        r.m[10] = near / (far - near);
+        r.m[11] = -1.0f;
+        r.m[14] = (near * far) / (far - near);
+        return r;
+    }
+
     static Mat4 lookAt(Vec3 eye, Vec3 target, Vec3 up) {
         immutable f = (target - eye).normalized();
         immutable s = f.cross(up).normalized();
@@ -316,4 +329,28 @@ unittest {
     Mat4 flat = Mat4.identity();
     flat.m[5] = 0;
     assert(flat.inverse() == Mat4.init);
+}
+
+@("mat4.perspectiveReversed")
+@safe unittest {
+    import std.math : abs;
+    immutable float near = 0.1f, far = 650.0f;
+    immutable p = Mat4.perspectiveReversed(1.0f, 16.0f / 9.0f, near, far);
+    immutable cn = p * Vec4(0, 0, -near, 1);
+    immutable cm = p * Vec4(0, 0, -50.0f, 1);
+    immutable cf = p * Vec4(0, 0, -far, 1);
+    immutable zn = cn.z / cn.w, zm = cm.z / cm.w, zf = cf.z / cf.w;
+    assert(abs(zn - 1.0f) < 1e-5f);
+    assert(abs(zf) < 1e-5f);
+    assert(zn > zm && zm > zf);
+
+    immutable inv = p.inverse();
+    assert(inv.m[11] > 0.0f);
+    immutable orig = Vec4(3.0f, -2.0f, -120.0f, 1.0f);
+    immutable clip = p * orig;
+    immutable back = inv * clip;
+    assert(abs(back.x - orig.x) < 1e-3f);
+    assert(abs(back.y - orig.y) < 1e-3f);
+    assert(abs(back.z - orig.z) < 1e-2f);
+    assert(abs(back.w - orig.w) < 1e-3f);
 }

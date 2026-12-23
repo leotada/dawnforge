@@ -28,9 +28,9 @@ fn waterFlowFrame(rel: vec2<f32>, flowDir: vec2<f32>) -> vec2<f32> {
     return vec2<f32>(dot(rel, flowDir), rel.y * flowDir.x - rel.x * flowDir.y);
 }
 
-/// Reconstructs positive camera-space linear Z from hardware [0, 1] NDC depth.
+/// Reconstructs positive camera-space linear Z from hardware reverse-Z [0, 1] NDC depth (1 = near, 0 = far).
 fn linearizeDepth(ndcZ: f32, nearZ: f32, farZ: f32) -> f32 {
-    return (nearZ * farZ) / max(farZ - ndcZ * (farZ - nearZ), 1e-4);
+    return (nearZ * farZ) / max(nearZ + ndcZ * (farZ - nearZ), 1e-4);
 }
 
 fn hash21(p: vec2<f32>) -> f32 {

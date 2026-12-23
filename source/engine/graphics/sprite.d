@@ -976,7 +976,7 @@ struct SpriteRenderer {
 
         WGPUDepthStencilState depthState;
         if (withDepth) {
-            depthState.format = WGPUTextureFormat.depth24Plus;
+            depthState.format = WGPUTextureFormat.depth32Float;
             depthState.depthWriteEnabled = WGPUOptionalBool.false_;
             depthState.depthCompare = WGPUCompareFunction.always;
         }

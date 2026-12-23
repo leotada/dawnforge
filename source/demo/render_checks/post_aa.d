@@ -230,11 +230,11 @@ bool checkPassInputs(ref App app) {
     static immutable string[3] shaders = [
         "@fragment fn fs_main(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> {
             let p = scenePixel(uv);
-            if (sceneDepthAt(p) >= 1.0) { return vec4<f32>(0.0, 0.0, 0.0, 1.0); }
+            if (sceneDepthAt(p) <= 0.0) { return vec4<f32>(0.0, 0.0, 0.0, 1.0); }
             return vec4<f32>(sceneWorldPosition(p) / 8.0 + 0.5, 1.0); }",
         "@fragment fn fs_main(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> {
             let p = scenePixel(uv);
-            if (sceneDepthAt(p) >= 1.0) { return vec4<f32>(0.0, 0.0, 0.0, 1.0); }
+            if (sceneDepthAt(p) <= 0.0) { return vec4<f32>(0.0, 0.0, 0.0, 1.0); }
             return vec4<f32>(sceneWorldNormal(p) * 0.5 + 0.5, 1.0); }",
         "@fragment fn fs_main(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> {
             return vec4<f32>(sceneLinearDepth(sceneDepth(uv)) / 60.0, sceneCamera.position.y / 20.0,
@@ -254,7 +254,7 @@ bool checkPassInputs(ref App app) {
             if (i == 0) {
                 ok &= expect(near(s, floor_, 80, 128, 159, 2), label ~ "world position of the floor");
                 ok &= expect(near(s, onSlope, 191, 159, 112, 2), label ~ "world position of the slope");
-                ok &= expect(near(s, skyP, 0, 0, 0, 0), label ~ "empty depth is 1");
+                ok &= expect(near(s, skyP, 0, 0, 0, 0), label ~ "empty depth is 0");
             } else if (i == 1) {
                 ok &= expect(near(s, floor_, 128, 255, 128, 2), label ~ "normal of the floor");
                 ok &= expect(near(s, onSlope, 37, 218, 128, 3), label ~ "normal of the slope");

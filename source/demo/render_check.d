@@ -54,6 +54,7 @@ private immutable Check[] checks = [
     Check("thinwall", &checkThinWall),
     Check("objectlod", &checkObjectLod),
     Check("decals", &checkDecals),
+    Check("depthbias", &checkDepthBias),
     Check("pipelinewarmup", &checkPipelineWarmup),
 ];
 
