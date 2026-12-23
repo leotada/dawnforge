@@ -102,7 +102,8 @@ Gameplay queries are `terrain.heightAt(x, z)`, `terrain.normalAt(x, z)`, `terrai
 - There is no vertex buffer and no per-chunk geometry.
 - Vertex `i < G` (`G = (C+1)²`) is grid point `(i % (C+1), i / (C+1))` of a chunk. Vertex `G + i` is the same point lowered by `skirtDepth · step`, which forms the crack-hiding skirt.
 - One 16-bit index buffer holds every LOD (cells plus skirt ring) as consecutive ranges.
-- Each visible chunk is a 16-byte instance: `sampleX`, `sampleZ`, `lod`. A frame costs **one instanced draw per LOD**, at most 5.
+- Each visible chunk is a 16-byte instance: `sampleX`, `sampleZ`, `lod`, and `lod0Distance` (effective per-chunk LOD0 distance; `0` uses the global `tp.lod.x`). A frame costs **one instanced draw per LOD**, at most 5.
+- `TerrainChunks.setChunkMinLod0Distance(cx, cz, minDist)` and `TerrainChunks.preserveSplatLayers(splat, layerMask, minLod0Distance, threshold = 32)` pin selected chunks (such as roadbeds and adjacent embankments) to a higher LOD0 distance so low-preset geomorphing never pulls slopes over flat road ribbons while distant chunks without roads keep aggressive LODs.
 
 ### Heightmap and geomorphing
 

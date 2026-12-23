@@ -11,6 +11,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - **`RenderState` depth bias fields (`engine.gpu.pipeline`, `engine.scene.pipeline_warmup`).**
   - Added optional `depthBias` (`int = 0`), `depthBiasSlopeScale` (`float = 0.0f`), and `depthBiasClamp` (`float = 0.0f`) fields to `RenderState` (forwarded directly to `WGPUDepthStencilState`; positive values pull geometry toward the camera in reverse-Z) and printed non-zero values in `PipelineKey` descriptions.
+- **Per-chunk terrain LOD0 preservation (`engine.terrain.chunks`, `assets/shaders/common/terrain_common.wgsl`).**
+  - Reused the 4th float of `TerrainChunkInstance` as `lod0Distance` (`0` = global) and added `TerrainChunks.setChunkMinLod0Distance` / `preserveSplatLayers(splat, layerMask, minLod0Distance, threshold = 32)` so chunks containing roads keep LOD0 geomorph bounds on low quality presets without disabling LOD elsewhere.
 - **Optional sky gradient override (`Scene3DTextured.setSkyGradient` / `clearSkyGradient`, `SkyIblParams`, `sky_eval.wgsl`, `sky.wgsl`, `ibl_sky_cs.wgsl`).**
   - Added neutral-by-default linear-HDR `zenith` / `mid` / `horizon` override colors (`blend` weight), sky-dome fog blend scale (`fogMix`, default `1.0`), and mid-sky transition height (`midHeight`, `<= 0` uses default `0.36`) to `FrameUniforms` (`FRAME_UNIFORMS_SIZE` 1024 → 1072 bytes) and `DynamicIbl` (`PARAMS_SIZE` 64 → 112 bytes), keeping procedural clouds, sun/moon/stars, and reflections synchronized.
 

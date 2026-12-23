@@ -69,7 +69,8 @@ fn terrainVertex(vi: u32, inst: vec4<f32>) -> TerrainVertex {
         let dist = distance(tp.camera.xyz, vec3<f32>(world0.x, h, world0.z));
         // Finish morphing before the hysteresis margin so a neighbor that is
         // already coarser always meets fully morphed border vertices.
-        let bandEnd = tp.lod.x * s * (1.0 - tp.lod.w);
+        let chunkLod0 = select(tp.lod.x, inst.w, inst.w > 0.0);
+        let bandEnd = chunkLod0 * s * (1.0 - tp.lod.w);
         let bandStart = bandEnd * (1.0 - tp.lod.y);
         let k = clamp((dist - bandStart) / max(bandEnd - bandStart, 1e-3), 0.0, 1.0);
         if (k > 0.0) {

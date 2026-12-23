@@ -13,16 +13,17 @@ import engine.math.bounds : Aabb;
 import engine.math.frustum : Frustum;
 import engine.math.vec : Vec3;
 import engine.terrain.heightmap : Heightmap;
+import engine.terrain.splat : MAX_TERRAIN_LAYERS, SplatMap;
 
 @safe:
 
 enum MAX_TERRAIN_LODS = 5;
 
-/// One instanced-draw instance (16 bytes): chunk origin in samples + LOD.
+/// One instanced-draw instance (16 bytes): chunk origin in samples + LOD + per-chunk LOD0 distance (0 = global).
 struct TerrainChunkInstance {
     float sampleX = 0, sampleZ = 0;
     float lod = 0;
-    float pad = 0;
+    float lod0Distance = 0;
 }
 
 static assert(isPod!TerrainChunkInstance && TerrainChunkInstance.sizeof == 16);
@@ -86,6 +87,8 @@ struct TerrainChunks {
     TerrainLodSettings lod;
     Pod!Aabb[] bounds;
     Pod!ubyte[] lodOf;
+    /// Optional per-chunk minimum `lod0Distance` (meters); `0` uses `lod.lod0Distance`.
+    Pod!float[] chunkMinLod0;
     /// Visible instances grouped by LOD (`lodFirst[l] .. + lodCount[l]`).
     Pod!TerrainChunkInstance[] visible;
     uint[MAX_TERRAIN_LODS] lodFirst, lodCount;
@@ -109,6 +112,8 @@ struct TerrainChunks {
         immutable n = c.chunksX * c.chunksZ;
         c.bounds = new Aabb[n];
         c.lodOf = new ubyte[n];
+        c.chunkMinLod0 = new float[n];
+        c.chunkMinLod0[] = 0.0f;
         c.visible = new TerrainChunkInstance[n];
         c.scratch = new TerrainChunkInstance[n];
         foreach (cz; 0 .. c.chunksZ)
@@ -125,16 +130,83 @@ struct TerrainChunks {
 
     uint chunkCount() const pure nothrow @nogc { return chunksX * chunksZ; }
 
+    /// Effective LOD0 distance for chunk `i`, honoring per-chunk overrides.
+    float effectiveLod0(size_t i) const pure nothrow @nogc {
+        immutable float globalDist = lod.lod0Distance;
+        if (i >= chunkMinLod0.length) return globalDist;
+        return chunkMinLod0[i] > globalDist ? chunkMinLod0[i] : globalDist;
+    }
+
+    /// Ensure chunk `(cx, cz)` keeps LOD0 out to at least `minDist` meters regardless of `lod.lod0Distance`.
+    void setChunkMinLod0Distance(uint cx, uint cz, float minDist) pure nothrow @nogc {
+        if (cx >= chunksX || cz >= chunksZ) return;
+        immutable size_t i = cast(size_t) cz * chunksX + cx;
+        if (i < chunkMinLod0.length && minDist > chunkMinLod0[i])
+            chunkMinLod0[i] = minDist;
+    }
+
+    /// Raise `chunkMinLod0` to at least `minLod0Distance` for every chunk whose splat footprint
+    /// (with a 1-texel border margin) contains layers in `layerMask` summing to at least `threshold`.
+    /// Prevents coarse LOD geomorphing from pulling embankments over flat roadbeds on low presets.
+    /// Returns the number of protected chunks.
+    uint preserveSplatLayers(ref const SplatMap splat, uint layerMask, float minLod0Distance,
+                             ubyte threshold = 32) pure nothrow @nogc {
+        if (layerMask == 0 || minLod0Distance <= 0.0f || splat.width == 0 || splat.height == 0
+                || chunksX == 0 || chunksZ == 0 || chunkMinLod0.length != chunkCount())
+            return 0;
+        uint count = 0;
+        immutable int maxTx = cast(int) splat.width - 1;
+        immutable int maxTz = cast(int) splat.height - 1;
+        foreach (cz; 0 .. chunksZ) {
+            immutable int z0 = max(0, cast(int)(cast(ulong) cz * splat.height / chunksZ) - 1);
+            immutable int z1 = min(maxTz, cast(int)(cast(ulong)(cz + 1) * splat.height / chunksZ));
+            foreach (cx; 0 .. chunksX) {
+                immutable int x0 = max(0, cast(int)(cast(ulong) cx * splat.width / chunksX) - 1);
+                immutable int x1 = min(maxTx, cast(int)(cast(ulong)(cx + 1) * splat.width / chunksX));
+                bool hit = false;
+                for (int tz = z0; tz <= z1 && !hit; tz++) {
+                    for (int tx = x0; tx <= x1; tx++) {
+                        auto w = splat.texel(cast(uint) tx, cast(uint) tz);
+                        uint sum = 0;
+                        foreach (l; 0 .. MAX_TERRAIN_LAYERS)
+                            if ((layerMask & (1u << l)) != 0)
+                                sum += w[l];
+                        if (sum >= threshold) {
+                            hit = true;
+                            break;
+                        }
+                    }
+                }
+                if (hit) {
+                    setChunkMinLod0Distance(cx, cz, minLod0Distance);
+                    count++;
+                }
+            }
+        }
+        return count;
+    }
+
+    private static int max(int a, int b) pure nothrow @nogc { return a > b ? a : b; }
+    private static int min(int a, int b) pure nothrow @nogc { return a < b ? a : b; }
+
+    /// Upper distance of LOD `l`'s band for a given LOD0 base distance.
+    static float lodDistanceFor(float lod0Dist, uint l) pure nothrow @nogc { return lod0Dist * (1u << l); }
+
     /// Upper distance of LOD `l`'s band.
     float lodDistance(uint l) const pure nothrow @nogc { return lod.lod0Distance * (1u << l); }
 
+    /// LOD for a chunk at `dist` given its previous LOD (hysteresis) and explicit LOD0 distance.
+    uint selectLod(float dist, uint prev, float lod0Dist) const pure nothrow @nogc {
+        uint l = 0;
+        while (l + 1 < lod.lodCount && dist > lodDistanceFor(lod0Dist, l)) l++;
+        // Only refine when clearly inside the finer band.
+        if (l < prev && dist > lodDistanceFor(lod0Dist, l) * (1.0f - lod.hysteresis)) l = prev;
+        return l;
+    }
+
     /// LOD for a chunk at `dist` given its previous LOD (hysteresis).
     uint selectLod(float dist, uint prev) const pure nothrow @nogc {
-        uint l = 0;
-        while (l + 1 < lod.lodCount && dist > lodDistance(l)) l++;
-        // Only refine when clearly inside the finer band.
-        if (l < prev && dist > lodDistance(l) * (1.0f - lod.hysteresis)) l = prev;
-        return l;
+        return selectLod(dist, prev, lod.lod0Distance);
     }
 
     /// Cull against the camera frustum, update LODs, and fill `visible`
@@ -145,7 +217,7 @@ struct TerrainChunks {
         foreach (i; 0 .. n) {
             immutable b = bounds[i];
             immutable d = distanceToAabb(b, cameraPos);
-            immutable l = selectLod(d, lodOf[i]);
+            immutable l = selectLod(d, lodOf[i], effectiveLod0(i));
             lodOf[i] = cast(ubyte) l;
         }
         // Pass 1: count visible per LOD; pass 2: scatter.
@@ -191,7 +263,8 @@ struct TerrainChunks {
 
     private TerrainChunkInstance instanceFor(size_t i, uint l) const pure nothrow @nogc {
         immutable cx = cast(uint)(i % chunksX), cz = cast(uint)(i / chunksX);
-        return TerrainChunkInstance(cast(float)(cx * chunkCells), cast(float)(cz * chunkCells), cast(float) l, 0);
+        return TerrainChunkInstance(cast(float)(cx * chunkCells), cast(float)(cz * chunkCells),
+                                    cast(float) l, effectiveLod0(i));
     }
 }
 
@@ -243,4 +316,45 @@ unittest {
     foreach (l; 0 .. MAX_TERRAIN_LODS)
         foreach (inst; c.visible[c.lodFirst[l] .. c.lodFirst[l] + c.lodCount[l]])
             assert(cast(uint) inst.lod == l);
+}
+
+@("terrain.chunks.preserveSplatLayers") unittest {
+    import engine.math.mat : Mat4;
+    import engine.terrain.heightmap : TerrainDesc;
+    TerrainDesc d;
+    d.samplesX = 4 * 16 + 1;
+    d.samplesZ = 4 * 16 + 1;
+    d.chunkCells = 16;
+    d.cellSize = 10;
+    auto h = Heightmap.create(d);
+    TerrainLodSettings ls;
+    ls.lod0Distance = 56.0f; // simulates low preset (0.35 * 160 m)
+    auto c = TerrainChunks.create(h, ls);
+
+    // Paint layer 0 only inside chunk (3, 3) corner (far from camera at origin).
+    auto splat = SplatMap.create(16, 16);
+    splat.texel(14, 14)[0] = 255;
+    immutable protectedCount = c.preserveSplatLayers(splat, 1u << 0, 1000.0f);
+    assert(protectedCount >= 1);
+    assert(c.effectiveLod0(3 * 4 + 3) == 1000.0f);
+    assert(c.effectiveLod0(0) == 56.0f);
+
+    // Explicit per-chunk floor also works.
+    c.setChunkMinLod0Distance(2, 0, 800.0f);
+    assert(c.effectiveLod0(2) == 800.0f);
+
+    auto f = Frustum.fromViewProj(Mat4.ortho(-2000, 2000, -2000, 2000, -2000, 2000));
+    c.update(f, Vec3(0, 0, 0));
+    // Protected chunk (3,3) stays at LOD0 despite being > 56 m away.
+    assert(c.lodOf[3 * 4 + 3] == 0);
+    // Unprotected chunk (0,3) drops below LOD0.
+    assert(c.lodOf[3 * 4 + 0] > 0);
+    // Instance carries the effective LOD0 distance for vertex geomorphing.
+    bool sawProtected = false;
+    foreach (inst; c.visible[c.lodFirst[0] .. c.lodFirst[0] + c.lodCount[0]])
+        if (inst.sampleX == 48.0f && inst.sampleZ == 48.0f) {
+            assert(inst.lod0Distance == 1000.0f);
+            sawProtected = true;
+        }
+    assert(sawProtected);
 }
