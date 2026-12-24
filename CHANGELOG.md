@@ -7,33 +7,46 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [2.2.0] - 2026-12-24
+
 ### Added
 
-- **Audio mixer v2 (`engine.audio.fx`, `engine.audio.engine`).**
-  - Raised `AudioMixer` polyphony from `32` to `64` voices.
-  - Added `AudioClip.loadOggMemory`, `AudioClip.loadOgg` (GEPK-safe via `readAssetBytes` + `stb_vorbis`), and `AudioClip.loadFile`.
-  - Added `StereoReverb` (compact fixed-memory Freeverb/Schroeder send bus with `openField`, `urbanCanyon`, `alley`, `interior`, `storm` presets) and `setBusReverbSend` / `setVoiceReverbSend` / `clearVoiceReverbSend` / `setReverbParams`.
-  - Added `MasterLimiter` (envelope peak limiter + soft `tanh` ceiling replacing hard clipping on master output, `setLimiterEnabled`) and anti-click `AudioMixer.fadeOut(VoiceId, seconds)`.
-- **`RenderState` depth bias fields (`engine.gpu.pipeline`, `engine.scene.pipeline_warmup`).**
-  - Added optional `depthBias` (`int = 0`), `depthBiasSlopeScale` (`float = 0.0f`), and `depthBiasClamp` (`float = 0.0f`) fields to `RenderState` (forwarded directly to `WGPUDepthStencilState`; positive values pull geometry toward the camera in reverse-Z) and printed non-zero values in `PipelineKey` descriptions.
-- **Per-chunk terrain LOD0 preservation (`engine.terrain.chunks`, `assets/shaders/common/terrain_common.wgsl`).**
-  - Reused the 4th float of `TerrainChunkInstance` as `lod0Distance` (`0` = global) and added `TerrainChunks.setChunkMinLod0Distance` / `preserveSplatLayers(splat, layerMask, minLod0Distance, threshold = 32)` so chunks containing roads keep LOD0 geomorph bounds on low quality presets without disabling LOD elsewhere.
-- **Optional sky gradient override (`Scene3DTextured.setSkyGradient` / `clearSkyGradient`, `SkyIblParams`, `sky_eval.wgsl`, `sky.wgsl`, `ibl_sky_cs.wgsl`).**
-  - Added neutral-by-default linear-HDR `zenith` / `mid` / `horizon` override colors (`blend` weight), sky-dome fog blend scale (`fogMix`, default `1.0`), and mid-sky transition height (`midHeight`, `<= 0` uses default `0.36`) to `FrameUniforms` (`FRAME_UNIFORMS_SIZE` 1024 → 1072 bytes) and `DynamicIbl` (`PARAMS_SIZE` 64 → 112 bytes), keeping procedural clouds, sun/moon/stars, and reflections synchronized.
+- **Audio mixer v2** (`engine.audio.clip`, `engine.audio.fx`, `engine.audio.engine`, `engine.audio.simple`)
+  - Polyphony raised from `32` to `64` voices.
+  - OGG Vorbis clip loading via `AudioClip.loadOggMemory`, `AudioClip.loadOgg` (GEPK-safe via `readAssetBytes` + `stb_vorbis`), and `AudioClip.loadFile`.
+  - `StereoReverb` send bus (fixed-memory Freeverb/Schroeder) with presets `openField`, `urbanCanyon`, `alley`, `interior`, and `storm`, plus `setBusReverbSend`, `setVoiceReverbSend`, `clearVoiceReverbSend`, and `setReverbParams`.
+  - `MasterLimiter` (envelope peak limiter + soft `tanh` ceiling replacing hard clipping, controlled with `setLimiterEnabled`).
+  - Anti-click `AudioMixer.fadeOut(VoiceId, seconds)`.
+- **Per-chunk terrain LOD0 preservation** (`engine.terrain.chunks`, `assets/shaders/common/terrain_common.wgsl`)
+  - Reuses the 4th float of `TerrainChunkInstance` as `lod0Distance` (`0` = use global distance).
+  - Adds `TerrainChunks.setChunkMinLod0Distance` and `preserveSplatLayers(splat, layerMask, minLod0Distance, threshold = 32)` so chunks with roads keep LOD0 geomorph bounds on low quality presets.
+- **Optional linear-HDR sky gradient override** (`Scene3DTextured`, `SkyIblParams`, `sky_eval.wgsl`, `sky.wgsl`, `ibl_sky_cs.wgsl`)
+  - Adds `Scene3DTextured.setSkyGradient` / `clearSkyGradient` with neutral-by-default `zenith`, `mid`, `horizon`, `blend`, `fogMix` (`1.0`), and `midHeight` (`<= 0` → `0.36`).
+  - Keeps procedural clouds, sun/moon/stars, and IBL reflections synchronized.
+- **`RenderState` depth bias fields** (`engine.gpu.pipeline`, `engine.scene.pipeline_warmup`)
+  - Adds optional `depthBias` (`int = 0`), `depthBiasSlopeScale` (`float = 0.0f`), and `depthBiasClamp` (`float = 0.0f`) forwarded directly to `WGPUDepthStencilState` (in reverse-Z, positive values pull geometry toward the camera).
+  - Prints non-zero values in `PipelineKey` descriptions.
 
 ### Changed
 
-- **Reverse-Z `depth32Float` main scene depth buffer (`engine.gpu.*`, `engine.math.*`, `engine.scene.camera`, `engine.terrain.renderer`, `engine.water.renderer`, `engine.devtools.*`, `engine.graphics.sprite`, `assets/shaders/*`).**
-  - Added `Mat4.perspectiveReversed` and switched `Camera.projection()` / `Camera.viewProjection()`, `PostSceneCamera`, `ClusteredLightCuller`, `Renderer.sceneDepthFormat()` (`depth32Float`, clear `0.0`, compare `greater`/`greaterEqual`), main-pass pipelines, and 8 depth-reading WGSL shaders (`sky.wgsl`, `common/post_scene.wgsl`, `gtao.wgsl`, `volumetric.wgsl`, `textured3d_pbr.wgsl`, `common/water_env.wgsl`, `water_surface.wgsl`, `clustered_cull_cs.wgsl`) to reverse-Z while keeping shadow maps forward-Z.
-  - Made `Frustum.fromViewProj` and `screenToWorldRay` auto-detect reverse-Z perspective (`inv.m[11] > 0`), updated `world_oracle` `offNear`/`offFar` checks, added `sceneIsSky(depth)` in `common/post_scene.wgsl`, and added the `depthbias` check to `render-check`.
-- **Gamepad boot scan & higher `InputMap` action cap (`engine.app`, `engine.platform.input_map`).**
+- **Reverse-Z `depth32Float` main scene depth buffer** (`engine.gpu.*`, `engine.math.*`, `engine.scene.camera`, `engine.terrain.renderer`, `engine.water.renderer`, `engine.devtools.*`, `engine.graphics.sprite`, `assets/shaders/*`)
+  - Added `Mat4.perspectiveReversed` and switched `Camera.projection()`, `Camera.viewProjection()`, `PostSceneCamera`, `ClusteredLightCuller`, `Renderer.sceneDepthFormat()` (`depth32Float`, clear `0.0`, compare `greater`/`greaterEqual`), main-pass pipelines, and 8 depth-reading WGSL shaders (`sky.wgsl`, `common/post_scene.wgsl`, `gtao.wgsl`, `volumetric.wgsl`, `textured3d_pbr.wgsl`, `common/water_env.wgsl`, `water_surface.wgsl`, `clustered_cull_cs.wgsl`) to reverse-Z. Shadow maps remain forward-Z.
+  - `Frustum.fromViewProj` and `screenToWorldRay` auto-detect reverse-Z perspective (`inv.m[11] > 0`).
+  - Added `sceneIsSky(depth)` in `common/post_scene.wgsl`, updated `world_oracle` `offNear`/`offFar` checks, and added the `depthbias` check to `render-check`.
+- **Gamepad boot scan & higher `InputMap` action cap** (`engine.app`, `engine.platform.input_map`)
   - `App.create` now calls `app.input.gamepads.scanExisting()` immediately after `Window.create` initializes `SDL_INIT_GAMEPAD`, so already-connected controllers are detected on frame 0.
-  - Raised `InputMap.MAX_ACTIONS` from `32` to `64` (still `isPod!InputMap`) with a regression unittest covering 40 actions.
+  - Raised `InputMap.MAX_ACTIONS` from `32` to `64` (still `isPod!InputMap`), with regression test coverage for 40 actions.
 
 ### Fixed
 
-- **`dtPathCorridor::setCorridor` assertion on full 256-polygon corridors (`vendor/recastnavigation/DetourCrowd/Source/DetourPathCorridor.cpp`).**
-  - Changed `dtAssert(npath < m_maxPath)` to `dtAssert(npath <= m_maxPath)` (line 515) so `DetourCrowd::updateMoveRequest` does not abort when a path reaches `m_maxPathResult` (`256`). Rebuild `librecast_shim.a` (`tools/build_sdl3_deps.sh`) after pulling.
+- **`dtPathCorridor::setCorridor` assertion on full 256-polygon corridors** (`vendor/recastnavigation/DetourCrowd/Source/DetourPathCorridor.cpp`)
+  - Changed `dtAssert(npath < m_maxPath)` to `dtAssert(npath <= m_maxPath)` (line 515) so `DetourCrowd::updateMoveRequest` no longer aborts when a path reaches `m_maxPathResult` (`256`).
+
+### Upgrade Notes
+
+- **Custom depth passes / shaders:** main scene depth is now **reverse-Z `depth32Float`** (clear `0.0`, compare `greater` / `greaterEqual`, positive `depthBias` pulls toward the camera). Shadow maps remain forward-Z.
+- **Uniform struct sizes:** `FRAME_UNIFORMS_SIZE` grew from `1024` to `1072` bytes and `DynamicIbl` `PARAMS_SIZE` grew from `64` to `112` bytes. Sync any external shaders that mirror these structs.
+- **Native dependency rebuild:** rebuild `libs/librecast_shim.a` via `tools/build_sdl3_deps.sh` after pulling to pick up the `DetourPathCorridor::setCorridor` fix.
 
 ## [2.1.0] - 2026-12-09
 
