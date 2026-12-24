@@ -9,7 +9,7 @@ import core.lifetime : move;
 
 import bindings.wgpu : WGPUBindGroupLayout;
 import engine.animation.ecs.assets : SkinBinding;
-import engine.animation.gltf_skin : GltfSkinnedCharacterCpu, loadGltfSkinnedCharacterCpu;
+import engine.animation.gltf_skin : GltfSkinnedCharacterCpu, loadGltfSkinnedCharacterCpuFromContainer;
 import engine.animation.skeleton : Skeleton;
 import engine.assets.gltf : buildGltfLayerMaps, buildGltfSpecularAa, gltfBaseColorDesc, GltfImportOptions, GltfMaterialDesc, gltfRenderState, loadGltfImage, parseGltfDocument, parseGltfMaterialAt;
 import engine.core.log;
@@ -106,12 +106,11 @@ bool loadGltfSkinnedCharacter(ref GpuContext gpu, string path, ref const Skeleto
                               out SkinnedCharacterAsset asset, out string error,
                               bool generateMips = true,
                               GltfImportOptions gltfOpts = GltfImportOptions.init) @trusted {
-    GltfSkinnedCharacterCpu cpu;
-    if (!loadGltfSkinnedCharacterCpu(path, skeleton, cpu, error, 0, gltfOpts.vertexColors))
-        return false;
-
     try {
         auto doc = parseGltfDocument(path);
+        GltfSkinnedCharacterCpu cpu;
+        if (!loadGltfSkinnedCharacterCpuFromContainer(doc.root, doc.buffers, skeleton, cpu, error, 0, gltfOpts.vertexColors))
+            return false;
         asset.binding = cpu.binding;
         asset.bindBounds = cpu.bindBounds;
         asset.bindSphere = cpu.bindSphere;

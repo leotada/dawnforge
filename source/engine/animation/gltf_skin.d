@@ -248,6 +248,22 @@ bool loadGltfSkinnedCharacterCpuFromBytes(const(ubyte)[] bytes, string baseDir,
         JSONValue root;
         const(ubyte)[][] buffers;
         parseGltfContainer(bytes, baseDir, root, buffers);
+        return loadGltfSkinnedCharacterCpuFromContainer(root, buffers, skeleton, character, error,
+                                                        skinIndex, vertexColors);
+    } catch (Exception e) {
+        error = e.msg;
+        return false;
+    }
+}
+
+/// Extract skinned geometry, binding, and material metadata from an already-parsed
+/// glTF JSON root and resolved buffer slices (avoids double-parsing the container).
+bool loadGltfSkinnedCharacterCpuFromContainer(ref JSONValue root, const(ubyte)[][] buffers,
+                                              ref const Skeleton skeleton,
+                                              out GltfSkinnedCharacterCpu character,
+                                              out string error,
+                                              size_t skinIndex = 0, bool vertexColors = false) @trusted {
+    try {
 
         if (!buildSkinBinding(root, buffers, skinIndex, skeleton, character.binding, error))
             return false;

@@ -20,8 +20,10 @@ import engine.gpu.context : GpuContext;
 import engine.gpu.renderer : FrameContext, Renderer;
 import engine.gpu.shader : createShaderModule;
 import engine.gpu.shaders : terrainPbrShaderSource, terrainShadowShaderSource;
-import engine.graphics.texture : Sampler, SamplerDesc, Texture, TextureArray, TextureDesc,
-    TextureFilter, TextureWrap;
+import engine.graphics.texture : buildMipTailRgba8, createTexture2D, createView, mipCount,
+    Sampler, SamplerDesc, Texture, TextureArray, TextureDesc, TextureFilter, TextureWrap,
+    uploadRgba8Tail;
+import bindings.wgpu : WGPUTextureFormat, WGPUTextureViewDimension;
 import engine.math.frustum : Frustum;
 import engine.math.vec : Vec3;
 import engine.scene.camera : Camera;
@@ -124,37 +126,112 @@ struct TerrainRenderer {
         const h = &terrain.height;
         immutable W = h.desc.samplesX, H = h.desc.samplesZ;
 
-        // Heightmap: decoded floats (exactly the physics surface).
-        {
+        // Build heightmap floats, smooth normal map, splat planes, and CPU mip tails in parallel
+        // on desktop targets before uploading on the main thread.
+        TextureDesc nd;
+        nd.generateMips = true;
+        nd.normalMap = true;
+        TextureDesc sd;
+        sd.generateMips = true;
+        version (WebAssembly) {
+            {
+                auto hf = new float[cast(size_t) W * H];
+                foreach (i, q; h.q) hf[i] = h.decode(q);
+                r.heightTex = Texture.fromR32F(gpu, hf, W, H);
+                if (!r.heightTex.valid) fatal("Terrain: heightmap texture creation failed");
+            }
+            {
+                auto px = new ubyte[cast(size_t) W * H * 4];
+                foreach (z; 0 .. H)
+                    foreach (x; 0 .. W) {
+                        immutable n = h.sampleNormal(x, z);
+                        immutable i = (cast(size_t) z * W + x) * 4;
+                        px[i] = toByte(n.x * 0.5f + 0.5f);
+                        px[i + 1] = toByte(n.y * 0.5f + 0.5f);
+                        px[i + 2] = toByte(n.z * 0.5f + 0.5f);
+                        px[i + 3] = 255;
+                    }
+                r.normalTex = Texture.fromPixels(gpu, px, W, H, nd);
+            }
+            {
+                ubyte[] p0, p1;
+                terrain.splat.planes(p0, p1);
+                const(ubyte)[][2] planes = [p0, p1];
+                r.splatTex = TextureArray.fromLayers(gpu, planes[], terrain.splat.width, terrain.splat.height, sd);
+            }
+        } else {
+            import std.parallelism : parallel, task, taskPool;
+            import std.range : iota;
             auto hf = new float[cast(size_t) W * H];
-            foreach (i, q; h.q) hf[i] = h.decode(q);
+            auto normalPx = new ubyte[cast(size_t) W * H * 4];
+            ubyte[] p0, p1;
+            immutable uint nLevels = mipCount(W, H);
+            immutable uint sW = terrain.splat.width, sH = terrain.splat.height;
+            immutable uint sLevels = mipCount(sW, sH);
+            auto splatTask = task({
+                terrain.splat.planes(p0, p1);
+            });
+            taskPool.put(splatTask);
+            auto hfTask = task({
+                foreach (i, q; h.q) hf[i] = h.decode(q);
+            });
+            taskPool.put(hfTask);
+            if (cast(size_t) W * H >= 16_384) {
+                foreach (z; parallel(iota(H), 32))
+                    foreach (x; 0 .. W) {
+                        immutable n = h.sampleNormal(x, z);
+                        immutable i = (cast(size_t) z * W + x) * 4;
+                        normalPx[i] = toByte(n.x * 0.5f + 0.5f);
+                        normalPx[i + 1] = toByte(n.y * 0.5f + 0.5f);
+                        normalPx[i + 2] = toByte(n.z * 0.5f + 0.5f);
+                        normalPx[i + 3] = 255;
+                    }
+            } else {
+                foreach (z; 0 .. H)
+                    foreach (x; 0 .. W) {
+                        immutable n = h.sampleNormal(x, z);
+                        immutable i = (cast(size_t) z * W + x) * 4;
+                        normalPx[i] = toByte(n.x * 0.5f + 0.5f);
+                        normalPx[i + 1] = toByte(n.y * 0.5f + 0.5f);
+                        normalPx[i + 2] = toByte(n.z * 0.5f + 0.5f);
+                        normalPx[i + 3] = 255;
+                    }
+            }
+            ubyte[] normalTail, p0Tail, p1Tail;
+            auto nTailTask = task({ normalTail = buildMipTailRgba8(normalPx, W, H, nLevels, nd); });
+            taskPool.put(nTailTask);
+            splatTask.yieldForce();
+            auto p0TailTask = task({ p0Tail = buildMipTailRgba8(p0, sW, sH, sLevels, sd); });
+            auto p1TailTask = task({ p1Tail = buildMipTailRgba8(p1, sW, sH, sLevels, sd); });
+            taskPool.put(p0TailTask);
+            taskPool.put(p1TailTask);
+
+            hfTask.yieldForce();
             r.heightTex = Texture.fromR32F(gpu, hf, W, H);
             if (!r.heightTex.valid) fatal("Terrain: heightmap texture creation failed");
-        }
-        // Smooth normal map (central differences).
-        {
-            auto px = new ubyte[cast(size_t) W * H * 4];
-            foreach (z; 0 .. H)
-                foreach (x; 0 .. W) {
-                    immutable n = h.sampleNormal(x, z);
-                    immutable i = (cast(size_t) z * W + x) * 4;
-                    px[i] = toByte(n.x * 0.5f + 0.5f);
-                    px[i + 1] = toByte(n.y * 0.5f + 0.5f);
-                    px[i + 2] = toByte(n.z * 0.5f + 0.5f);
-                    px[i + 3] = 255;
-                }
-            TextureDesc nd;
-            nd.generateMips = true;
-            nd.normalMap = true;
-            r.normalTex = Texture.fromPixels(gpu, px, W, H, nd);
-        }
-        {
-            ubyte[] p0, p1;
-            terrain.splat.planes(p0, p1);
-            const(ubyte)[][2] planes = [p0, p1];
-            TextureDesc sd;
-            sd.generateMips = true;
-            r.splatTex = TextureArray.fromLayers(gpu, planes[], terrain.splat.width, terrain.splat.height, sd);
+
+            nTailTask.yieldForce();
+            r.normalTex.width = W;
+            r.normalTex.height = H;
+            r.normalTex.mipLevels = nLevels;
+            r.normalTex.format = nd.format;
+            r.normalTex.texture = createTexture2D(gpu, nd.format, W, H, 1, nLevels);
+            if (r.normalTex.texture is null) fatal("Failed to create WGPU texture");
+            uploadRgba8Tail(gpu, r.normalTex.texture, 0, normalPx, normalTail, W, H, nLevels);
+            r.normalTex.view = createView(r.normalTex.texture, nd.format, WGPUTextureViewDimension.dim2D, 1);
+
+            p0TailTask.yieldForce();
+            p1TailTask.yieldForce();
+            r.splatTex.width = sW;
+            r.splatTex.height = sH;
+            r.splatTex.layers = 2;
+            r.splatTex.mipLevels = sLevels;
+            r.splatTex.format = sd.format;
+            r.splatTex.texture = createTexture2D(gpu, sd.format, sW, sH, 2, sLevels);
+            if (r.splatTex.texture is null) fatal("TextureArray: failed to create texture");
+            uploadRgba8Tail(gpu, r.splatTex.texture, 0, p0, p0Tail, sW, sH, sLevels);
+            uploadRgba8Tail(gpu, r.splatTex.texture, 1, p1, p1Tail, sW, sH, sLevels);
+            r.splatTex.view = createView(r.splatTex.texture, sd.format, WGPUTextureViewDimension.dim2DArray, 2);
         }
         r.layerSampler = Sampler.create(gpu, SamplerDesc(TextureFilter.linear, TextureWrap.repeat, 8));
         r.clampSampler = Sampler.create(gpu, SamplerDesc(TextureFilter.linear, TextureWrap.clamp, 1));

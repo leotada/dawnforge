@@ -7,6 +7,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- `Texture.fromMipChain` now accepts an optional `TextureDesc` (default `TextureDesc.init`, preserving `rgba8Unorm`) so prebuilt sRGB mip chains upload directly as `rgba8UnormSrgb`.
+- `TextureArray.fromMipChains` uploads prebuilt full RGBA8 mip chains per array layer with optional `TextureDesc`.
+- `loadGltfSkinnedCharacterCpuFromContainer` extracts skinned character data from an already-parsed glTF JSON root and resolved buffer slices.
+- Split pure CPU mip/sRGB/alpha-coverage helpers into `engine.graphics.texture_mips` (re-exported by `engine.graphics.texture`) and static layout building into `engine.scene.static_layout` (re-exported by `engine.scene.static_instances`).
+
+### Changed
+
+- `linearToSrgb8` uses a 4096-entry lookup table verified against `srgb8Thresholds` (bit-exact with the previous binary search, NaN-safe) to speed up sRGB mip generation.
+- `TextureArray.fromLayers` builds mip tails in parallel across layers on desktop targets (`layers > 1`, `width * height >= 16_384`).
+- `loadGltfSkinnedCharacter` parses each glTF/GLB document once instead of twice.
+- `buildStaticLayout` counting-sorts by group, sorts per-group slices by `(cell, index)` in parallel, and fills instances/spheres/`objectLocal` transforms in parallel chunks when `descs.length >= 8_192`.
+- `TerrainRenderer.create` computes heightmap float decode, smooth normal-map rows, splat planes, and normal/splat mip tails in parallel on desktop targets before main-thread upload.
+
 ## [2.2.0] - 2026-12-24
 
 ### Added
