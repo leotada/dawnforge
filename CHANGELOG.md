@@ -30,6 +30,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   - `App.create` now calls `app.input.gamepads.scanExisting()` immediately after `Window.create` initializes `SDL_INIT_GAMEPAD`, so already-connected controllers are detected on frame 0.
   - Raised `InputMap.MAX_ACTIONS` from `32` to `64` (still `isPod!InputMap`) with a regression unittest covering 40 actions.
 
+### Fixed
+
+- **`dtPathCorridor::setCorridor` assertion on full 256-polygon corridors (`vendor/recastnavigation/DetourCrowd/Source/DetourPathCorridor.cpp`).**
+  - Changed `dtAssert(npath < m_maxPath)` to `dtAssert(npath <= m_maxPath)` (line 515) so `DetourCrowd::updateMoveRequest` does not abort when a path reaches `m_maxPathResult` (`256`). Rebuild `librecast_shim.a` (`tools/build_sdl3_deps.sh`) after pulling.
+
 ## [2.1.0] - 2026-12-09
 
 ### Added
