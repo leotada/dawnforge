@@ -424,15 +424,12 @@ GltfMaterialDesc parseGltfMaterialAt(ref JSONValue root, size_t index) @trusted 
         }
         if ("KHR_materials_sheen" in ext && ext["KHR_materials_sheen"].type == JSONType.object) {
             auto e = ext["KHR_materials_sheen"];
-            desc.params.fuzzWeight = 1.0f;
-            if ("sheenColorFactor" in e) {
-                auto arr = e["sheenColorFactor"].array;
-                if (arr.length >= 3)
-                    desc.params.fuzzColor = [jsonFloat(arr[0]), jsonFloat(arr[1]), jsonFloat(arr[2])];
-            }
-            if ("sheenRoughnessFactor" in e) desc.params.fuzzRoughness = jsonFloat(e["sheenRoughnessFactor"]);
             readTexRef(e, "sheenColorTexture", desc.sheenColorUri, desc.sheenColorImage);
             readTexRef(e, "sheenRoughnessTexture", desc.sheenRoughnessUri, desc.sheenRoughnessImage);
+            desc.params.fuzzColor = [0.0f, 0.0f, 0.0f]; // glTF 2.0 default (not white)
+            desc.params.fuzzRoughness = "sheenRoughnessFactor" in e ? jsonFloat(e["sheenRoughnessFactor"]) : 0.0f;
+            if ("sheenColorFactor" in e && e["sheenColorFactor"].array.length >= 3) { auto a = e["sheenColorFactor"].array; desc.params.fuzzColor = [jsonFloat(a[0]), jsonFloat(a[1]), jsonFloat(a[2])]; }
+            desc.params.fuzzWeight = (desc.sheenColorImage >= 0 || desc.params.fuzzColor != [0.0f, 0.0f, 0.0f]) ? 1.0f : 0.0f;
         }
         if ("KHR_materials_iridescence" in ext && ext["KHR_materials_iridescence"].type == JSONType.object) {
             auto e = ext["KHR_materials_iridescence"];
@@ -1745,6 +1742,9 @@ private GltfMesh parseFirstMesh(ref GltfDocument doc, bool vertexColors = false)
     assert(desc.params.thinFilmThickness == 620.0f);
     assert(desc.params.emissionLuminance == 4.5f);
     assert(desc.params.specularAnisotropy == 0.55f);
+
+    auto es = parseGltfMaterialJson(`{"materials":[{"extensions":{"KHR_materials_sheen":{"sheenRoughnessFactor":0.6}}}]}`);
+    assert(es.params.fuzzWeight == 0.0f && es.params.fuzzColor == [0.0f, 0.0f, 0.0f] && es.params.fuzzRoughness == 0.6f);
 }
 
 version (unittest) {

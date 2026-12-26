@@ -9,6 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- `parseGltfMaterialAt` (`engine.assets.gltf`) now follows the glTF 2.0 `KHR_materials_sheen` defaults (`sheenColorFactor = [0, 0, 0]`, `sheenRoughnessFactor = 0.0`) and keeps `fuzzWeight = 0.0f` when no non-zero sheen color or `sheenColorTexture` is provided, instead of defaulting to pure-white full-weight fuzz (`fuzzWeight = 1.0f`, `fuzzColor = [1, 1, 1]`).
 - `CharacterController` (`engine.physics.character`) no longer drifts sideways or creeps downhill on walkable slopes. Added customizable `stabilizeSlopes` (`true`), `lateralFriction` (`12.0f`), and `slopeSnapHeight` (`0.25f`) fields to move tangent to the ground normal, avoid lateral plane-solver deflection from walkable contacts, damp sideways velocity perpendicular to `wishDir`, and snap smoothly down slopes without feeding gravity into the plane solver.
 
 ### Added
