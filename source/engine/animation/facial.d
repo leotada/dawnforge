@@ -29,10 +29,10 @@ struct FacialRig {
     Vec3 pitchAxis = Vec3(1.0f, 0.0f, 0.0f);
     /// Maximum jaw pitch rotation in radians (~5.6 deg for wide shout; speech uses `speechOpenMax`).
     float maxJawAngle = 0.098f;
-    /// Maximum upper-eyelid pitch rotation in radians (~35.5 deg around true eyeball center; keeps grazing Fresnel low).
-    float maxBlinkAngle = 0.62f;
+    /// Maximum upper-eyelid pitch rotation in radians (~38.4 deg around true eyeball center; keeps grazing Fresnel low).
+    float maxBlinkAngle = 0.67f;
     /// Subtle forward (-Z) cornea clearance applied while blinking so low-poly lids never clip sclera.
-    float blinkForwardOffset = 0.0028f;
+    float blinkForwardOffset = 0.0034f;
 
     /// True when at least one facial joint is mapped.
     bool hasAny() const pure nothrow @nogc {
