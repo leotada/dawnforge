@@ -32,6 +32,7 @@ struct WindowOptions {
     bool resizable = false;
     bool highPixelDensity = false;
     bool hidden = false;
+    bool maximized = false;
 }
 
 /// HDR state of the window's output, as reported by the OS compositor (SDL window properties).
@@ -94,6 +95,7 @@ struct Window {
         if (opts.fullscreen)       flags |= SDL_WINDOW_FULLSCREEN;
         if (opts.borderless)       flags |= SDL_WINDOW_BORDERLESS;
         if (opts.resizable)        flags |= SDL_WINDOW_RESIZABLE;
+        if (opts.maximized)        flags |= SDL_WINDOW_MAXIMIZED | SDL_WINDOW_RESIZABLE;
         if (opts.highPixelDensity) flags |= SDL_WINDOW_HIGH_PIXEL_DENSITY;
         if (opts.hidden)           flags |= SDL_WINDOW_HIDDEN;
 
@@ -102,6 +104,8 @@ struct Window {
             err("SDL_CreateWindow failed");
             assert(false);
         }
+        if (opts.maximized)
+            SDL_SyncWindow(win);
         engine.core.log.info("Window created");
 
         SDL_MetalView mv = null;
@@ -127,6 +131,20 @@ struct Window {
     bool setFullscreen(bool enabled) @trusted {
         if (handle is null) return false;
         immutable bool ok = SDL_SetWindowFullscreen(handle, enabled);
+        SDL_SyncWindow(handle);
+        return ok;
+    }
+
+    /// Maximize (true) or restore (false) a windowed window to fill the display's
+    /// usable area. Ensures the window is resizable when maximizing, and does NOT
+    /// update width()/height(): prefer `App.setMaximized`, which also reconfigures
+    /// the swapchain and render targets. Returns false while fullscreen or if SDL
+    /// refused the change.
+    bool setMaximized(bool enabled) @trusted {
+        if (handle is null || isFullscreen()) return false;
+        if (enabled && !isResizable())
+            SDL_SetWindowResizable(handle, true);
+        immutable bool ok = enabled ? SDL_MaximizeWindow(handle) : SDL_RestoreWindow(handle);
         SDL_SyncWindow(handle);
         return ok;
     }

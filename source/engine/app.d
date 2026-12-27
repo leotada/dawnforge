@@ -49,11 +49,12 @@ struct App {
 
     static App create(scope const(char)[] title, uint width, uint height,
                       WGPUPresentMode presentMode = WGPUPresentMode.fifo,
-                      RenderProfile profile = RenderProfile.render3D) @trusted {
+                      RenderProfile profile = RenderProfile.render3D,
+                      WindowOptions windowOpts = WindowOptions.init) @trusted {
         import std.string : toStringz;
 
         App app;
-        app.window   = Window.create(toStringz(title), width, height);
+        app.window   = Window.create(toStringz(title), width, height, windowOpts);
         app.input.gamepads.scanExisting();
         setGpuHeartbeat(&pumpSdlOsEvents, 50);
         // `Window.create` already read the real drawable size (HiDPI, tiling window managers, web canvas): it can
@@ -70,6 +71,13 @@ struct App {
         app.frameArena = FrameArena(FRAME_ARENA_CAPACITY);
         info("App ready");
         return app;
+    }
+
+    /// Convenience overload so external callers can pass `WindowOptions` without
+    /// importing `bindings.wgpu` for `WGPUPresentMode`.
+    static App create(scope const(char)[] title, uint width, uint height,
+                      WindowOptions windowOpts) @trusted {
+        return create(title, width, height, WGPUPresentMode.fifo, RenderProfile.render3D, windowOpts);
     }
 
     /// Create a headless `App` with an offscreen `GpuContext` and no OS window.
@@ -208,6 +216,18 @@ struct App {
     bool setFullscreen(bool enabled) @trusted {
         if (gpu.isHeadless()) return false;
         immutable bool ok = window.setFullscreen(enabled);
+        handleResize();
+        return ok;
+    }
+
+    /// Maximize (true) or restore (false) a windowed window to fill the display's
+    /// usable area and reconfigure the swapchain and HDR/post targets right away.
+    /// Returns false when headless, while fullscreen, or if SDL refused the change.
+    /// Games should call this instead of `window.setMaximized`, then resize their
+    /// own size-dependent state (camera, UI) from `window.width/height`.
+    bool setMaximized(bool enabled) @trusted {
+        if (gpu.isHeadless()) return false;
+        immutable bool ok = window.setMaximized(enabled);
         handleResize();
         return ok;
     }

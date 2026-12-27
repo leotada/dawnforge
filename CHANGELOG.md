@@ -14,6 +14,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
+- Window maximization support: bound `SDL_MaximizeWindow` / `SDL_RestoreWindow` (`bindings.sdl3`), added `WindowOptions.maximized` (implies `SDL_WINDOW_RESIZABLE` and calls `SDL_SyncWindow` on creation), `Window.setMaximized(bool)`, `App.setMaximized(bool)`, and `WindowOptions` forwarding on `App.create` (plus a 4-argument overload so callers do not need to import `bindings.wgpu`).
 - `Texture.fromMipChain` now accepts an optional `TextureDesc` (default `TextureDesc.init`, preserving `rgba8Unorm`) so prebuilt sRGB mip chains upload directly as `rgba8UnormSrgb`.
 - `TextureArray.fromMipChains` uploads prebuilt full RGBA8 mip chains per array layer with optional `TextureDesc`.
 - `loadGltfSkinnedCharacterCpuFromContainer` extracts skinned character data from an already-parsed glTF JSON root and resolved buffer slices.

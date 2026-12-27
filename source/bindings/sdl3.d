@@ -358,6 +358,8 @@ bool SDL_GetWindowSizeInPixels(SDL_Window* window, int* w, int* h);
 bool SDL_SetWindowSize(SDL_Window* window, int w, int h);
 void SDL_SetWindowTitle(SDL_Window* window, const(char)* title);
 bool SDL_SetWindowFullscreen(SDL_Window* window, bool fullscreen);
+bool SDL_MaximizeWindow(SDL_Window* window);
+bool SDL_RestoreWindow(SDL_Window* window);
 bool SDL_SetWindowResizable(SDL_Window* window, bool resizable);
 bool SDL_SetWindowBordered(SDL_Window* window, bool bordered);
 bool SDL_SyncWindow(SDL_Window* window);

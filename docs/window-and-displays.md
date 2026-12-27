@@ -21,6 +21,8 @@ SDL has two units, and they differ on HiDPI displays:
 convert a mode to pixels.
 
 Without `WindowOptions.highPixelDensity`, the density stays 1.0 and the compositor upscales the window.
+Pass `WindowOptions(resizable: true, maximized: true)` to `App.create` (or call `app.setMaximized(true)` at runtime)
+to maximize a windowed window to the display's usable area (`DisplayInfo.usableBounds`).
 
 ## Window state
 
@@ -45,7 +47,7 @@ WindowInfo w = app.window.info();
 `refreshRate()`, `isFullscreen()`, `isMinimized()`, `isMaximized()`, `isBorderless()`, `isResizable()`,
 `isHidden()`, `hasInputFocus()`, `hasMouseFocus()`.
 
-`width()/height()` are cached and only change in `App.handleResize` (or `setFullscreen` / `setSize`), so they always
+`width()/height()` are cached and only change in `App.handleResize` (or `setFullscreen` / `setMaximized` / `setSize`), so they always
 match the swapchain. The other getters read SDL live.
 
 Typical uses:
