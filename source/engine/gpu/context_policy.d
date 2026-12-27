@@ -284,6 +284,8 @@ bool negotiateSurfaceConfig(
         sel.format = formats[0];
 
     if (isWeb) {
+        // The browser lists its preferred canvas format first; others cost a copy per frame.
+        sel.format = formats[0];
         sel.presentMode = WGPUPresentMode.fifo;
     } else {
         bool hasRequested = false;

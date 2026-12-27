@@ -396,6 +396,7 @@ struct ExportPipeline {
             case ExportTarget.webWasm32:
                 args ~= [
                     "--use-port=emdawnwebgpu",
+                    "-sDEFAULT_TO_CXX=1", // emdawnwebgpu is C++
                     "-sJSPI=1", // not ASYNCIFY: it cannot coexist with the Wasm exceptions LDC emits
                     "-sALLOW_MEMORY_GROWTH=1",
                     "-sINITIAL_MEMORY=134217728",
@@ -704,10 +705,7 @@ struct ExportPipeline {
 
         if (tgt == ExportTarget.webWasm32) {
             return buildWebCompileArgs(opts, ".", [], ["tools/player/player_main.d"],
-                buildPath(opts.outputDir, ".web_obj"),
-                buildPath(opts.outputDir, (opts.binaryName.length > 0 ? opts.binaryName : "game-player") ~ ".html"),
-                buildPath(opts.outputDir, ".shell.generated.html"),
-                buildPath(opts.outputDir, ".web_stage")).join(" ");
+                buildPath(opts.outputDir, ".web_obj", "game.o")).join(" ");
         }
 
         immutable spec = specFor(tgt);
@@ -759,24 +757,22 @@ struct ExportPipeline {
         return baseName(opts.compiler).canFind("ldc") ? opts.compiler : "ldc2";
     }
 
-    /// Single `ldc2` command line that compiles the sources and links them through `emcc`
-    /// into `<outHtml>` plus `.js`, `.wasm` and `.data`. LDC supplies druntime/Phobos, and
-    /// `-Xcc=` hands flags to `emcc` verbatim. `sources` are roots; `-i` pulls in the rest.
-    /// `stageDir` (may be empty) is preloaded at the root of the virtual filesystem.
+    /// Stage 1 of a web build: compile every D and ImportC source into one object file.
+    /// `sources` are roots; `-i` pulls in the rest. Linker flags must stay out of this stage:
+    /// LDC also forwards `-Xcc=` to the ImportC preprocessor.
     static string[] buildWebCompileArgs(
         const ref BuildExportOptions opts,
         string engineRoot,
         const(string)[] importDirs,
         const(string)[] sources,
-        string objDir,
-        string outHtml,
-        string shellPath,
-        string stageDir,
+        string objFile,
         string pakStageDir = ""
     ) pure {
         string[] args = [
             webCompiler(opts),
             "-mtriple=" ~ specFor(ExportTarget.webWasm32).ldcTriple,
+            "-c",
+            "-singleobj",
             "-i",
             "-preview=dip1000",
             "-P-std=c17",
@@ -798,14 +794,33 @@ struct ExportPipeline {
         foreach (v; opts.extraVersions) {
             if (v.length > 0) args ~= "-d-version=" ~ v;
         }
-        args ~= ["-od=" ~ objDir, "-oq", "-of=" ~ outHtml];
+        args ~= "-of=" ~ objFile;
         args ~= sources;
         args ~= [
             buildPath(engineRoot, "source/bindings/box3d/box3d_import.c"),
             buildPath(engineRoot, "source/bindings/stb_vorbis/stb_vorbis_import.c"),
             buildPath(engineRoot, "source/bindings/recast/recast_import.c"),
         ];
+        return args;
+    }
 
+    /// Stage 2 of a web build: LDC drives `emcc` (adding druntime and Phobos) to produce
+    /// `<outHtml>` plus `.js`, `.wasm` and `.data`. `-Xcc=` hands flags to `emcc` verbatim.
+    /// `stageDir` (may be empty) is preloaded at the root of the virtual filesystem.
+    static string[] buildWebLinkArgs(
+        const ref BuildExportOptions opts,
+        string engineRoot,
+        string objFile,
+        string outHtml,
+        string shellPath,
+        string stageDir
+    ) pure {
+        string[] args = [
+            webCompiler(opts),
+            "-mtriple=" ~ specFor(ExportTarget.webWasm32).ldcTriple,
+            objFile,
+            "-of=" ~ outHtml,
+        ];
         string[] cc = buildStaticLinkArgs(ExportTarget.webWasm32,
             buildPath(engineRoot, "libs", specFor(ExportTarget.webWasm32).libsSubdir));
         cc ~= [opts.release ? "-O3" : "-O1", opts.release ? "-sASSERTIONS=0" : "-sASSERTIONS=1"];
@@ -1437,14 +1452,18 @@ struct ExportPipeline {
         immutable stem = opts.binaryName.length > 0 ? opts.binaryName : "game-player";
         immutable htmlOut = buildPath(opts.outputDir, stem ~ ".html");
         immutable bool hasFiles = !dirEntries(stageDir, SpanMode.shallow).empty;
-        auto args = buildWebCompileArgs(opts, engineRoot, importDirs, sources, objDir, htmlOut,
-            shellOut, hasFiles ? stageDir : "", pakStageDir);
-        info("Export Web: %s", args.join(" "));
-        auto res = execute(args);
-        outLog ~= res.output;
-        if (res.status != 0) {
-            err("Export Web failed (%d):\n%s", res.status, res.output);
-            return false;
+        immutable objFile = buildPath(objDir, "game.o");
+        foreach (args; [
+            buildWebCompileArgs(opts, engineRoot, importDirs, sources, objFile, pakStageDir),
+            buildWebLinkArgs(opts, engineRoot, objFile, htmlOut, shellOut, hasFiles ? stageDir : ""),
+        ]) {
+            info("Export Web: ", args.join(" "));
+            auto res = execute(args);
+            outLog ~= res.output;
+            if (res.status != 0) {
+                err("Export Web failed (", res.status, "):\n", res.output);
+                return false;
+            }
         }
 
         string[] produced = [".html", ".js", ".wasm"];
@@ -1523,23 +1542,27 @@ unittest {
     webOpts.startScene = `assets/a"</script>.json`;
     webOpts.extraLinkFlags = ["-sSTACK_SIZE=8388608"];
     auto webCmd = ExportPipeline.buildWebCompileArgs(webOpts, "/eng", ["/game/source"],
-        ["/game/source/app.d"], "obj", "out/crystal.html", "shell.html", "stage");
+        ["/game/source/app.d"], "game.o");
+    assert(!webCmd.any!(a => a.canFind("-Xcc")), "LDC forwards -Xcc to the ImportC preprocessor");
+    auto webLink = ExportPipeline.buildWebLinkArgs(webOpts, "/eng", "game.o", "out/crystal.html", "shell.html", "stage");
+    assert(webLink.canFind("-of=out/crystal.html"));
     assert(webCmd[0] == "ldc2");
     assert(webCmd.canFind("-mtriple=wasm32-unknown-emscripten"));
     assert(webCmd.canFind("-i"));
     assert(!webCmd.canFind("-d-version=WebAssembly"), "reserved version, set by the triple");
     assert(webCmd.canFind("-I/eng/vendor/zipd") && webCmd.canFind("-I/game/source"));
     assert(webCmd.any!(a => a.canFind("box3d_import.c")));
-    assert(webCmd.canFind("-Xcc=/eng/libs/web-wasm32/librecast_shim.a"));
-    assert(webCmd.canFind("-Xcc=/eng/tools/web/engine_web.js"));
-    assert(webCmd.canFind("-Xcc=stage@/"));
-    assert(webCmd.canFind("-Xcc=-sSTACK_SIZE=8388608"));
+    assert(webLink.canFind("-Xcc=/eng/libs/web-wasm32/librecast_shim.a"));
+    assert(webLink.canFind("-Xcc=/eng/tools/web/engine_web.js"));
+    assert(webLink.canFind("-Xcc=stage@/"));
+    assert(webLink.canFind("-Xcc=-sSTACK_SIZE=8388608"));
     assert(!webCmd.any!(a => a.canFind("ProtectedAssets")));
     webOpts.compiler = "dmd";
-    auto pakCmd = ExportPipeline.buildWebCompileArgs(webOpts, ".", [], [], "obj", "o.html", "s.html", "", "pak");
+    auto pakCmd = ExportPipeline.buildWebCompileArgs(webOpts, ".", [], [], "game.o", "pak");
     assert(pakCmd[0] == "ldc2", "DMD cannot target wasm");
     assert(pakCmd.canFind("-Jpak") && pakCmd.canFind("-d-version=ProtectedAssets"));
-    assert(!pakCmd.any!(a => a.canFind("--preload-file")));
+    assert(!ExportPipeline.buildWebLinkArgs(webOpts, ".", "game.o", "o.html", "s.html", "")
+        .any!(a => a.canFind("--preload-file")));
     assert(ExportPipeline.renderWebShellHtml("<title>{{APP_TITLE}}</title>{{APP_ARGS}}", webOpts)
         == `<title>Crystal Collector Web</title>["--scene=assets/a\"\u003c/script\u003e.json"]`);
     immutable shellHtml = ExportPipeline.renderWebShellHtml(readText("tools/web/shell.html"), webOpts);

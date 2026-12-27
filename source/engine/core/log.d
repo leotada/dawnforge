@@ -1,9 +1,12 @@
 /// Engine-wide logging.
-/// Outputs to stderr for immediate flushing and records entries into an in-memory
+/// Each argument replaces the next `%` placeholder in the message (`%s`, `%d`, `%x`, ...; flags, width
+/// and precision are ignored); arguments left over are appended. `%%` prints `%` when there are
+/// arguments; a message without arguments is printed as is.
+/// Outputs to stderr (on web, below `warn`, to stdout so browsers do not show errors) and records entries into an in-memory
 /// ring buffer for the editor Console panel.
 module engine.core.log;
 
-import core.stdc.stdio : fprintf, stderr, fflush;
+import core.stdc.stdio : fprintf, stderr, stdout, fflush;
 import core.stdc.stdlib : abort;
 
 @safe:
@@ -234,9 +237,10 @@ private void logImpl(Args...)(LogLevel level, string fmt, Args args) nothrow @no
             putArg(arg, 's', 0, false, -1);
     }
 
-    // Output to stderr
-    fprintf(stderr, "[%.*s] %.*s\n", cast(int) tags[level].length, tags[level].ptr, cast(int) p, buf.ptr);
-    fflush(stderr);
+    version (WebAssembly) auto stream = level < LogLevel.warn ? stdout : stderr;
+    else auto stream = stderr;
+    fprintf(stream, "[%.*s] %.*s\n", cast(int) tags[level].length, tags[level].ptr, cast(int) p, buf.ptr);
+    fflush(stream);
 
     // Save into history ring buffer
     LogEntry entry;
@@ -267,6 +271,31 @@ void ensure(bool cond, string msg = "assertion failed") nothrow @nogc @trusted {
     assert(count == 1);
     assert(entries[0].text() == "Test message 42 extra");
     assert(entries[0].level == LogLevel.info);
+
+    static void check(string expected) {
+        LogEntry[1] last;
+        copyLogHistory(last);
+        assert(last[0].text() == expected, last[0].text().idup);
+        clearLogHistory();
+    }
+
+    clearLogHistory();
+    info("scene %s (%d entities)", "arena", 4);
+    check("scene arena (4 entities)");
+    info("abi 0x%08x done %s", 0xabu, true);
+    check("abi 0xab done true");
+    info("100%% of %s", "x", " tail ", 7);
+    check("100% of x tail 7");
+    info("50% done %s", "y");
+    check("50% done y");
+    info("%s and %s", "a");
+    check("a and %s");
+    info("value %s in arg", "%s");
+    check("value %s in arg");
+    info("raw 100%% %s");
+    check("raw 100%% %s");
+    info("x=", 1, " y=", 2);
+    check("x=1 y=2");
 }
 
 @("log: printf placeholders, appended arguments and number formatting")

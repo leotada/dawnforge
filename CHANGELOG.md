@@ -9,6 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- Web export (`docs/export-guide.md` §4.7): split web compile and link stages so `-Xcc=` stays in `buildWebLinkArgs`, opt out of the WGSL derivative-uniformity check for browser compatibility, size the swapchain from the page canvas, avoid the favicon 404 in `tools/web/shell.html`, prefer the browser's first canvas format (`engine.gpu.context_policy`), and route info logs below `warn` to `stdout` on WebAssembly (`engine.core.log`).
 - Volumetric OpenPBR subsurface scattering (`assets/shaders/common/pbr_brdf.wgsl`, `assets/shaders/textured3d_pbr.wgsl`) now uses curvature-aware RGB diffusion with real meter-scale `subsurfaceRadius` values, separates smooth vertex-blended diffuse normals from crisp micro-normals for specular/coat, preserves sunlit diffuse energy (`1.0` at `NdotL = 1`), warms shadow penumbras without leaking light into deep shadow, removes the `0.05 m` floor when an explicit `transmissionThickness` is provided, and keeps front ambient IBL neutral instead of reddening shaded skin.
 - `parseGltfMaterialAt` (`engine.assets.gltf`) now follows the glTF 2.0 `KHR_materials_sheen` defaults (`sheenColorFactor = [0, 0, 0]`, `sheenRoughnessFactor = 0.0`) and keeps `fuzzWeight = 0.0f` when no non-zero sheen color or `sheenColorTexture` is provided, instead of defaulting to pure-white full-weight fuzz (`fuzzWeight = 1.0f`, `fuzzColor = [1, 1, 1]`).
 - `CharacterController` (`engine.physics.character`) no longer drifts sideways or creeps downhill on walkable slopes. Added customizable `stabilizeSlopes` (`true`), `lateralFriction` (`12.0f`), and `slopeSnapHeight` (`0.25f`) fields to move tangent to the ground normal, avoid lateral plane-solver deflection from walkable contacts, damp sideways velocity perpendicular to `wishDir`, and snap smoothly down slopes without feeding gravity into the plane solver.
@@ -667,8 +668,11 @@ The sections below list the changes made since the earlier development milestone
   filled only with `MeshOptSettings.stats`. The overdraw figure rasterized every imported mesh twice.
 - **Web export rework** (`docs/export-guide.md` 4.7): `--target=web` now builds with one LDC 1.43+ command linking
   through `emcc` (emdawnwebgpu, JSPI), supports `--project`, asset paks, `--scene` and `--link-flag`, and writes
-  `index.html`. `App.pollEvents` paces frames on web, streaming decodes without threads, and the player sources
-  compile for 32-bit targets. Not yet verified with a real Emscripten toolchain or in a browser.
+  `index.html`. `App.pollEvents` paces frames on web, streaming decodes without threads, the canvas follows the page
+  size, and shaders opt out of the derivative-uniformity check. The built-in player runs in headless Brave.
+  The swapchain uses the browser's preferred format and info logs go to `console.log`.
+- **Logging**: `info`/`warn`/`err`/`fatal` now substitute `%` placeholders instead of printing them literally, and
+  print `bool` as `true`/`false`. Leftover arguments are still appended.
 - **Native frame profiler** (`docs/profiling.md`): `engine.devtools.profiler` adds hierarchical CPU zones
   (`profileZone!"name"()`, `@nogc`, off by default), external samples (`profileSample`), mean/p50/p95/p99/max per zone
   (`profilerReport`, `profilerVisit`, `DebugOverlay.addProfiler`) and Chrome Trace Event export (`startProfilerTrace`,
