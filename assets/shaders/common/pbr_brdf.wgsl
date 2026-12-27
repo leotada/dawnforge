@@ -291,17 +291,22 @@ fn evalOpenPbrDirect(in: OpenPbrEvalInput, L: vec3<f32>, radiance: vec3<f32>) ->
             let scatterRatio = scatter / max(scatter.r, 1e-4);
             let termTint = mix(vec3<f32>(1.0), mix(vec3<f32>(1.0), in.subsurfaceColor, 0.55), termMask * 0.70);
             let shadowRgb = clamp(
-                vec3<f32>(in.frontShadow) + penumbra * 0.18 * in.subsurfaceColor * scatterRatio * sssW,
+                vec3<f32>(in.frontShadow) + penumbra * 0.12 * in.subsurfaceColor * scatterRatio * sssW,
                 vec3<f32>(0.0), vec3<f32>(1.0)
             );
             var sssLit = (baseAlbedo / PI) * wrapDiffuse * termTint * shadowRgb;
 
-            // Backlit volumetric translucency (ears/nose/fingers) — skipped when shadowed or thick.
+            // Backlit volumetric translucency (ears/nose/fingers) — strictly back-facing with a smooth
+            // ramp so single-tap backShadow transitions never carve a vertical seam across cheeks.
             if (in.backShadow > 0.001 && in.thickness < 0.25) {
-                let attenT = exp(-vec3<f32>(in.thickness) / sigmaT);
-                let hg = evalHenyeyGreenstein(dot(-L, V), in.subsurfaceAnisotropy);
-                let backVol = (in.subsurfaceColor / PI) * hg * attenT * max(-rawNdotL_d + 0.20, 0.0) * in.backShadow;
-                sssLit += backVol * 0.45;
+                let backFacing = smoothstep(0.0, -0.55, rawNdotL_d);
+                if (backFacing > 0.001) {
+                    let attenT = exp(-vec3<f32>(in.thickness) / sigmaT);
+                    let hg = min(evalHenyeyGreenstein(dot(-L, V), in.subsurfaceAnisotropy), 1.6);
+                    let backTint = mix(vec3<f32>(0.35), baseAlbedo, 0.65);
+                    let backVol = (in.subsurfaceColor * backTint / PI) * hg * attenT * backFacing * in.backShadow;
+                    sssLit += backVol * 0.28;
+                }
             }
             slab += sssLit * (vec3<f32>(1.0) - fDielectric) * nonMetal * sssW * radiance;
         }
