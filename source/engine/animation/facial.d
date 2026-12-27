@@ -27,8 +27,8 @@ struct FacialRig {
     Vec3 eyelidLPivot = Vec3(0, 0, 0);
     Vec3 eyelidRPivot = Vec3(0, 0, 0);
     Vec3 pitchAxis = Vec3(1.0f, 0.0f, 0.0f);
-    /// Maximum jaw pitch rotation in radians (~6.6 deg for wide shout; speech uses `speechOpenMax`).
-    float maxJawAngle = 0.115f;
+    /// Maximum jaw pitch rotation in radians (~5.6 deg for wide shout; speech uses `speechOpenMax`).
+    float maxJawAngle = 0.098f;
     /// Maximum upper-eyelid pitch rotation in radians (~35.5 deg around true eyeball center; keeps grazing Fresnel low).
     float maxBlinkAngle = 0.62f;
     /// Subtle forward (-Z) cornea clearance applied while blinking so low-poly lids never clip sclera.
