@@ -473,9 +473,11 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
 
     var pbrIn: OpenPbrEvalInput;
     pbrIn.N = N;
+    pbrIn.diffuseN = N;
     pbrIn.T = T;
     pbrIn.B = B;
     pbrIn.V = V;
+    pbrIn.curvature = 0.0;
     pbrIn.baseColor = baseColor;
     pbrIn.metalness = 0.0;
     pbrIn.diffuseRoughness = mix(0.18, 0.82, foamMask);
