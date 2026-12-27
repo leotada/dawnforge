@@ -27,10 +27,10 @@ struct FacialRig {
     Vec3 eyelidLPivot = Vec3(0, 0, 0);
     Vec3 eyelidRPivot = Vec3(0, 0, 0);
     Vec3 pitchAxis = Vec3(1.0f, 0.0f, 0.0f);
-    /// Maximum jaw pitch rotation in radians (~16 deg for wide shout; speech uses `speechOpenMax`).
-    float maxJawAngle = 0.28f;
-    /// Maximum upper-eyelid pitch rotation in radians (~33 deg to sweep over the eyeball sphere).
-    float maxBlinkAngle = 0.58f;
+    /// Maximum jaw pitch rotation in radians (~9.2 deg for wide shout; speech uses `speechOpenMax`).
+    float maxJawAngle = 0.16f;
+    /// Maximum upper-eyelid pitch rotation in radians (~54 deg to fully close over the eyeball sphere).
+    float maxBlinkAngle = 0.95f;
 
     /// True when at least one facial joint is mapped.
     bool hasAny() const pure nothrow @nogc {
@@ -315,11 +315,11 @@ private Vec3 mulPoint(const ref Mat4 mat, Vec3 p) pure nothrow @nogc {
 
     immutable chinBefore = mulPoint(headPal, Vec3(0.0f, 1.59f, -0.14f));
     immutable chinAfter = mulPoint(pal[rig.jawJoint], Vec3(0.0f, 1.59f, -0.14f));
-    assert(chinAfter.y < chinBefore.y - 0.015f);
+    assert(chinAfter.y < chinBefore.y - 0.010f);
 
     immutable lidBefore = mulPoint(headPal, Vec3(-0.03f, 1.678f, -0.142f));
     immutable lidAfter = mulPoint(pal[rig.eyelidLJoint], Vec3(-0.03f, 1.678f, -0.142f));
-    assert(lidAfter.y < lidBefore.y - 0.005f);
+    assert(lidAfter.y < lidBefore.y - 0.008f);
 
     // Unmapped rig leaves palette untouched.
     Mat4[2] shortPal = [Mat4.identity(), Mat4.identity()];
