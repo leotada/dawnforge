@@ -16,6 +16,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Added
 
 - Built-in human skin OpenPBR presets (`skin_light`, `skin_medium`, `skin_dark`) in `engine.graphics.material_presets`.
+- Lightweight PS3-style skeletal facial animation (`engine.animation.facial`): POD `FacialRig` / `FacialState` / `FacialConfig`, `extendSkeleton`, `extractFacialRig`, `stepFacial` (seeded periodic blink envelope + syllabic speech jaw oscillator), and `applyFacialRig` (pivot-preserving overlay rotation on render-only `jaw`, `eyelidL`, `eyelidR` joints using the existing `skinPalettes` buffer with zero shader or vertex-layout changes).
 
 - `Texture.fromMipChain` now accepts an optional `TextureDesc` (default `TextureDesc.init`, preserving `rgba8Unorm`) so prebuilt sRGB mip chains upload directly as `rgba8UnormSrgb`.
 - `TextureArray.fromMipChains` uploads prebuilt full RGBA8 mip chains per array layer with optional `TextureDesc`.

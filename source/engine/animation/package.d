@@ -7,6 +7,7 @@ module engine.animation;
 
 public import engine.animation.blending;
 public import engine.animation.clip;
+public import engine.animation.facial;
 public import engine.animation.io.archive;
 public import engine.animation.keyframe;
 public import engine.animation.local_to_model;
