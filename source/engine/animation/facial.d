@@ -27,10 +27,12 @@ struct FacialRig {
     Vec3 eyelidLPivot = Vec3(0, 0, 0);
     Vec3 eyelidRPivot = Vec3(0, 0, 0);
     Vec3 pitchAxis = Vec3(1.0f, 0.0f, 0.0f);
-    /// Maximum jaw pitch rotation in radians (~9.2 deg for wide shout; speech uses `speechOpenMax`).
-    float maxJawAngle = 0.16f;
-    /// Maximum upper-eyelid pitch rotation in radians (~54 deg to fully close over the eyeball sphere).
-    float maxBlinkAngle = 0.95f;
+    /// Maximum jaw pitch rotation in radians (~6.6 deg for wide shout; speech uses `speechOpenMax`).
+    float maxJawAngle = 0.115f;
+    /// Maximum upper-eyelid pitch rotation in radians (~35.5 deg around true eyeball center; keeps grazing Fresnel low).
+    float maxBlinkAngle = 0.62f;
+    /// Subtle forward (-Z) cornea clearance applied while blinking so low-poly lids never clip sclera.
+    float blinkForwardOffset = 0.0028f;
 
     /// True when at least one facial joint is mapped.
     bool hasAny() const pure nothrow @nogc {
@@ -57,7 +59,7 @@ struct FacialConfig {
     float maxBlinkInterval = 5.8f;
     float blinkDuration = 0.15f;
     float speechRateHz = 4.6f;
-    float speechOpenMax = 0.52f;
+    float speechOpenMax = 0.46f;
     float jawCloseRate = 10.0f;
 }
 static assert(isPod!FacialConfig);
@@ -226,14 +228,20 @@ void applyFacialRig(const ref FacialRig rig, const ref FacialState st,
             : headPalette;
     }
     if (rig.eyelidLJoint >= 0 && cast(size_t) rig.eyelidLJoint < palette.length) {
-        palette[rig.eyelidLJoint] = st.blink > 1e-4f
-            ? headPalette * pivotRot(rig.eyelidLPivot, rig.pitchAxis, -st.blink * rig.maxBlinkAngle)
-            : headPalette;
+        if (st.blink > 1e-4f) {
+            immutable bulge = Mat4.translation(0.0f, 0.0f, -st.blink * rig.blinkForwardOffset);
+            palette[rig.eyelidLJoint] = headPalette * bulge * pivotRot(rig.eyelidLPivot, rig.pitchAxis, -st.blink * rig.maxBlinkAngle);
+        } else {
+            palette[rig.eyelidLJoint] = headPalette;
+        }
     }
     if (rig.eyelidRJoint >= 0 && cast(size_t) rig.eyelidRJoint < palette.length) {
-        palette[rig.eyelidRJoint] = st.blink > 1e-4f
-            ? headPalette * pivotRot(rig.eyelidRPivot, rig.pitchAxis, -st.blink * rig.maxBlinkAngle)
-            : headPalette;
+        if (st.blink > 1e-4f) {
+            immutable bulge = Mat4.translation(0.0f, 0.0f, -st.blink * rig.blinkForwardOffset);
+            palette[rig.eyelidRJoint] = headPalette * bulge * pivotRot(rig.eyelidRPivot, rig.pitchAxis, -st.blink * rig.maxBlinkAngle);
+        } else {
+            palette[rig.eyelidRJoint] = headPalette;
+        }
     }
 }
 
@@ -315,11 +323,11 @@ private Vec3 mulPoint(const ref Mat4 mat, Vec3 p) pure nothrow @nogc {
 
     immutable chinBefore = mulPoint(headPal, Vec3(0.0f, 1.59f, -0.14f));
     immutable chinAfter = mulPoint(pal[rig.jawJoint], Vec3(0.0f, 1.59f, -0.14f));
-    assert(chinAfter.y < chinBefore.y - 0.010f);
+    assert(chinAfter.y < chinBefore.y - 0.008f);
 
     immutable lidBefore = mulPoint(headPal, Vec3(-0.03f, 1.678f, -0.142f));
     immutable lidAfter = mulPoint(pal[rig.eyelidLJoint], Vec3(-0.03f, 1.678f, -0.142f));
-    assert(lidAfter.y < lidBefore.y - 0.008f);
+    assert(lidAfter.y < lidBefore.y - 0.008f && lidAfter.z <= lidBefore.z);
 
     // Unmapped rig leaves palette untouched.
     Mat4[2] shortPal = [Mat4.identity(), Mat4.identity()];
