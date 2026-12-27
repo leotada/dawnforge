@@ -1,7 +1,7 @@
 /// Engine-wide logging.
-/// Each argument replaces the next `%` placeholder in the message (`%s`, `%d`, `%x`, ...; flags, width
-/// and precision are ignored); arguments left over are appended. `%%` prints `%` when there are
-/// arguments; a message without arguments is printed as is.
+/// Each argument replaces the next `%` placeholder in the message (`%s`, `%d`, `%i`, `%u`, `%x`, `%X`,
+/// `%f`, `%g`, with optional `0` flag, width, and precision); arguments left over are appended. `%%`
+/// prints `%` when there are arguments; a message without arguments is printed as is.
 /// Outputs to stderr (on web, below `warn`, to stdout so browsers do not show errors) and records entries into an in-memory
 /// ring buffer for the editor Console panel.
 module engine.core.log;
@@ -283,7 +283,7 @@ void ensure(bool cond, string msg = "assertion failed") nothrow @nogc @trusted {
     info("scene %s (%d entities)", "arena", 4);
     check("scene arena (4 entities)");
     info("abi 0x%08x done %s", 0xabu, true);
-    check("abi 0xab done true");
+    check("abi 0x000000ab done true");
     info("100%% of %s", "x", " tail ", 7);
     check("100% of x tail 7");
     info("50% done %s", "y");
