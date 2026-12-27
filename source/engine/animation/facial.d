@@ -144,7 +144,7 @@ void stepFacial(ref FacialState st, bool speaking, float speakIntensity, float d
 
 /// Append render-only overlay joints (e.g. `["jaw", "eyelidL", "eyelidR"]`) to `base`,
 /// preserving indices `0 .. base.numJoints - 1` untouched.
-bool extendSkeleton(ref const Skeleton base, scope const(string)[] extraNames,
+bool extendSkeleton(scope ref const Skeleton base, scope const(string)[] extraNames,
                     scope const(int)[] extraParents, out Skeleton extended) pure nothrow {
     if (extraNames.length != extraParents.length) return false;
     immutable baseCount = base.numJoints;
@@ -161,7 +161,7 @@ bool extendSkeleton(ref const Skeleton base, scope const(string)[] extraNames,
     foreach (i, p; extraParents) parents[baseCount + i] = cast(short) p;
 
     auto names = new const(char)[][total];
-    foreach (i; 0 .. baseCount) names[i] = base.jointName(i);
+    foreach (i; 0 .. baseCount) names[i] = base.jointName(i).idup;
     foreach (i, n; extraNames) names[baseCount + i] = n;
 
     immutable soaCount = (total + 3) / 4;
@@ -177,7 +177,7 @@ bool extendSkeleton(ref const Skeleton base, scope const(string)[] extraNames,
 }
 
 /// Extract facial joint indices and model-space pivots (`-inverseBind.translation`) from a skin binding.
-FacialRig extractFacialRig(ref const SkinBinding binding, ref const Skeleton skeleton,
+FacialRig extractFacialRig(scope ref const SkinBinding binding, scope ref const Skeleton skeleton,
                            scope const(char)[] jawName = "jaw",
                            scope const(char)[] eyelidLName = "eyelidL",
                            scope const(char)[] eyelidRName = "eyelidR",
@@ -258,10 +258,12 @@ private Vec3 mulPoint(const ref Mat4 mat, Vec3 p) pure nothrow @nogc {
     import engine.animation.math.simd : Float4x4, SimdFloat4;
 
     // Extend a minimal 2-joint body skeleton with jaw + eyelids parented to head (index 1).
-    short[2] parents = [-1, 0];
-    SoaTransform[1] rest = [SoaTransform.identity()];
-    const(char)[][2] names = ["pelvis", "head"];
-    auto baseSk = makeSkeleton(parents[], rest[], names[]);
+    auto parents = new short[2];
+    parents[0] = -1; parents[1] = 0;
+    auto rest = new SoaTransform[1];
+    rest[0] = SoaTransform.identity();
+    const(char)[][] names = ["pelvis", "head"];
+    auto baseSk = makeSkeleton(parents, rest, names);
 
     static immutable string[3] fNames = ["jaw", "eyelidL", "eyelidR"];
     static immutable int[3] fParents = [1, 1, 1];

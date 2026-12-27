@@ -25,10 +25,10 @@ struct Skeleton {
     private char[] names_; // NUL-separated, contiguous
     private uint[] nameOffsets_;
 
-    int numJoints() const @nogc { return cast(int) parents.length; }
-    int numSoaJoints() const @nogc { return (numJoints + 3) / 4; }
+    int numJoints() const scope @nogc { return cast(int) parents.length; }
+    int numSoaJoints() const scope @nogc { return (numJoints + 3) / 4; }
 
-    const(char)[] jointName(int i) const @nogc {
+    const(char)[] jointName(int i) const return scope @nogc {
         immutable begin = nameOffsets_[i];
         size_t end = begin;
         while (names_[end] != 0) ++end;
@@ -138,7 +138,7 @@ package(engine.animation) Skeleton makeSkeleton(short[] parents, SoaTransform[] 
 }
 
 /// Index of the joint named `name`, or -1.
-int findJoint(ref const Skeleton s, const(char)[] name) pure nothrow @nogc {
+int findJoint(scope ref const Skeleton s, scope const(char)[] name) pure nothrow @nogc {
     foreach (i; 0 .. s.numJoints) {
         if (s.jointName(i) == name) return i;
     }
