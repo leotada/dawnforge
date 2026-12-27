@@ -7,12 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
-### Fixed
-
-- Web export (`docs/export-guide.md` §4.7): split web compile and link stages so `-Xcc=` stays in `buildWebLinkArgs`, opt out of the WGSL derivative-uniformity check for browser compatibility, size the swapchain from the page canvas, avoid the favicon 404 in `tools/web/shell.html`, prefer the browser's first canvas format (`engine.gpu.context_policy`), and route info logs below `warn` to `stdout` on WebAssembly (`engine.core.log`).
-- Volumetric OpenPBR subsurface scattering (`assets/shaders/common/pbr_brdf.wgsl`, `assets/shaders/textured3d_pbr.wgsl`) now uses curvature-aware RGB diffusion with real meter-scale `subsurfaceRadius` values, separates smooth vertex-blended diffuse normals from crisp micro-normals for specular/coat, preserves sunlit diffuse energy (`1.0` at `NdotL = 1`), warms shadow penumbras without leaking light into deep shadow, removes the `0.05 m` floor when an explicit `transmissionThickness` is provided, and keeps front ambient IBL neutral instead of reddening shaded skin.
-- `parseGltfMaterialAt` (`engine.assets.gltf`) now follows the glTF 2.0 `KHR_materials_sheen` defaults (`sheenColorFactor = [0, 0, 0]`, `sheenRoughnessFactor = 0.0`) and keeps `fuzzWeight = 0.0f` when no non-zero sheen color or `sheenColorTexture` is provided, instead of defaulting to pure-white full-weight fuzz (`fuzzWeight = 1.0f`, `fuzzColor = [1, 1, 1]`).
-- `CharacterController` (`engine.physics.character`) no longer drifts sideways or creeps downhill on walkable slopes. Added customizable `stabilizeSlopes` (`true`), `lateralFriction` (`12.0f`), and `slopeSnapHeight` (`0.25f`) fields to move tangent to the ground normal, avoid lateral plane-solver deflection from walkable contacts, damp sideways velocity perpendicular to `wishDir`, and snap smoothly down slopes without feeding gravity into the plane solver.
+## [2.2.1] - 2026-12-27
 
 ### Added
 
@@ -31,6 +26,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - `loadGltfSkinnedCharacter` parses each glTF/GLB document once instead of twice.
 - `buildStaticLayout` counting-sorts by group, sorts per-group slices by `(cell, index)` in parallel, and fills instances/spheres/`objectLocal` transforms in parallel chunks when `descs.length >= 8_192`.
 - `TerrainRenderer.create` computes heightmap float decode, smooth normal-map rows, splat planes, and normal/splat mip tails in parallel on desktop targets before main-thread upload.
+
+### Fixed
+
+- Web export (`docs/export-guide.md` §4.7): split web compile and link stages so `-Xcc=` stays in `buildWebLinkArgs`, opt out of the WGSL derivative-uniformity check for browser compatibility, size the swapchain from the page canvas, avoid the favicon 404 in `tools/web/shell.html`, prefer the browser's first canvas format (`engine.gpu.context_policy`), and route info logs below `warn` to `stdout` on WebAssembly (`engine.core.log`).
+- Volumetric OpenPBR subsurface scattering (`assets/shaders/common/pbr_brdf.wgsl`, `assets/shaders/textured3d_pbr.wgsl`) now uses curvature-aware RGB diffusion with real meter-scale `subsurfaceRadius` values, separates smooth vertex-blended diffuse normals from crisp micro-normals for specular/coat, preserves sunlit diffuse energy (`1.0` at `NdotL = 1`), warms shadow penumbras without leaking light into deep shadow, removes the `0.05 m` floor when an explicit `transmissionThickness` is provided, and keeps front ambient IBL neutral instead of reddening shaded skin.
+- `parseGltfMaterialAt` (`engine.assets.gltf`) now follows the glTF 2.0 `KHR_materials_sheen` defaults (`sheenColorFactor = [0, 0, 0]`, `sheenRoughnessFactor = 0.0`) and keeps `fuzzWeight = 0.0f` when no non-zero sheen color or `sheenColorTexture` is provided, instead of defaulting to pure-white full-weight fuzz (`fuzzWeight = 1.0f`, `fuzzColor = [1, 1, 1]`).
+- `CharacterController` (`engine.physics.character`) no longer drifts sideways or creeps downhill on walkable slopes. Added customizable `stabilizeSlopes` (`true`), `lateralFriction` (`12.0f`), and `slopeSnapHeight` (`0.25f`) fields to move tangent to the ground normal, avoid lateral plane-solver deflection from walkable contacts, damp sideways velocity perpendicular to `wishDir`, and snap smoothly down slopes without feeding gravity into the plane solver.
+- Added `scope` annotations across `engine.animation.facial` and `engine.animation.skeleton` for `-preview=dip1000` compatibility.
+- Aligned `engine.core.log` doc comment and unittest expectation (`0x%08x`) with zero-padded placeholder formatting left inconsistent by the `worktree-web-export` merge.
 
 ## [2.2.0] - 2026-12-24
 
