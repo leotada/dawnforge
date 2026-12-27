@@ -264,9 +264,12 @@ auto bs = scene.batchStats(); // batches used this frame, peak, capacity, growth
 ```
 
 Foliage is cheap by default: double-sided materials skip the back faces of closed meshes (`Material.drawClosedBackFaces`
-keeps them), thin-walled subsurface takes one shadow tap for its back side (`MaterialFlags.fullBackShadow` restores the
-full lookup), and wind surface shaders whose vertex hook reads only `surfaceParams` draw their static GPU-culled shadows
-in one batch per shader (`scene.batchShadowCasters`). Details and game numbers:
+keeps them), thin-walled subsurface and volumetric materials with an explicit `transmissionThickness` take one shadow tap
+for their back side (`MaterialFlags.fullBackShadow` restores the full 3×3 PCF + thickness lookup, while wrap-only volumetric
+subsurface with `transmissionThickness == 0` and `subsurfaceAnisotropy == 0` skips the back-shadow lookup altogether), and
+wind surface shaders whose vertex hook reads only `surfaceParams` draw their static GPU-culled shadows in one batch per
+shader (`scene.batchShadowCasters`). Built-in skin presets (`skin_light`, `skin_medium`, `skin_dark`) live in
+`engine.graphics.material_presets`. Details and game numbers:
 [surface-shaders.md](graphics/surface-shaders.md#cheap-trees-and-foliage).
 
 - **Batch budget:** `Scene3DTextured.create(gpu, maxBatches)` sets only the initial size of the `(mesh, material, lod)` batch table. The table doubles when a frame needs more batches, so draws are not dropped. Use `batchStats().peak` in `--perf` output or a headless budget check, and raise `maxBatches` when `growths > 0`. Details: [open-world-and-outdoor.md › Batch table](graphics/open-world-and-outdoor.md#batch-table).

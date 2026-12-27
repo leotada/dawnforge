@@ -1075,14 +1075,20 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     var coatIor = mat.coatIor;
     var coatDark = mat.coatDarkening;
     var coatCol = mat.coatColor;
+    let Nv = normalize(in.worldNormal);
+    let geomDx = dpdx(Nv);
+    let geomDy = dpdy(Nv);
     if ((mat.flags & FLAG_GEOMETRIC_SPECULAR_AA) != 0u) {
         // Tokuyoshi and Kaplanyan 2019: screen-space variance of the normal.
-        let Nv = normalize(in.worldNormal);
-        let geomDx = dpdx(Nv);
-        let geomDy = dpdy(Nv);
         let variance = 0.25 * (dot(geomDx, geomDx) + dot(geomDy, geomDy));
         let alpha = roughness * roughness;
         roughness = sqrt(sqrt(min(alpha * alpha + min(2.0 * variance, 0.18), 1.0)));
+    }
+    var sssCurvature = 0.0;
+    if (sssWeight > 0.001 && !sssThin) {
+        let posStep = max(length(posDx) + length(posDy), 1e-4);
+        let nrmStep = length(geomDx) + length(geomDy);
+        sssCurvature = clamp(nrmStep / posStep, 0.0, 20.0);
     }
     var effectiveRoughness = coatRoughenBase(roughness, coatR, coatW);
 
@@ -1130,11 +1136,16 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         fuzzE = textureSampleLevel(brdfLut, iblSampler, vec2<f32>(NdotV, clamp(fuzzR, 0.04, 1.0)), 0.0).b;
     }
 
+    let hasExplicitThick = transThick > 0.0005;
+    let baseThick = select(0.05, max(transThick, 0.002), hasExplicitThick);
+
     var pbrIn: OpenPbrEvalInput;
     pbrIn.N = N;
+    pbrIn.diffuseN = Nv;
     pbrIn.T = T_aniso;
     pbrIn.B = B_aniso;
     pbrIn.V = V;
+    pbrIn.curvature = sssCurvature;
     pbrIn.baseColor = baseColor;
     pbrIn.metalness = metalness;
     pbrIn.diffuseRoughness = mat.baseDiffuseRoughness;
@@ -1164,7 +1175,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     pbrIn.subsurfaceRadiusScale = mat.subsurfaceRadiusScale;
     pbrIn.subsurfaceAnisotropy = mat.subsurfaceAnisotropy;
     pbrIn.thinWalled = sssThin;
-    pbrIn.thickness = max(transThick, 0.05);
+    pbrIn.thickness = baseThick;
     pbrIn.frontShadow = 1.0;
     pbrIn.backShadow = 1.0;
 
@@ -1175,20 +1186,26 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         let L = normalize(frame.dirLight.direction);
         let radiance = frame.dirLight.color * frame.dirLight.intensity;
         var shadow = 1.0;
-        var backShadow = 1.0;
-        var sssThick = max(transThick, 0.05);
+        var backShadow = 0.0;
+        var sssThick = baseThick;
         if (frame.dirLight.castShadows != 0u) {
             shadow = sampleDirShadowPCF(in.worldPos, N, L);
             if (sssWeight > 0.001) {
-                if (sssThin && (mat.flags & FLAG_FULL_BACK_SHADOW) == 0u) {
-                    // A thin wall has no depth to measure: one shadow tap for the back side.
-                    backShadow = sampleDirShadowBackThin(in.worldPos, L);
-                } else {
+                if ((mat.flags & FLAG_FULL_BACK_SHADOW) != 0u) {
                     let bt = sampleDirShadowBackAndThickness(in.worldPos, N, L);
                     backShadow = bt.x;
                     sssThick = max(bt.y, transThick);
+                } else if (sssThin || hasExplicitThick) {
+                    // Thin wall or explicit thickness map: 1-tap back shadow (9x cheaper than 3x3 PCF).
+                    backShadow = sampleDirShadowBackThin(in.worldPos, L);
+                } else if (mat.subsurfaceAnisotropy > 0.001) {
+                    let bt = sampleDirShadowBackAndThickness(in.worldPos, N, L);
+                    backShadow = bt.x;
+                    sssThick = bt.y;
                 }
             }
+        } else if (sssWeight > 0.001 && (sssThin || hasExplicitThick || mat.subsurfaceAnisotropy > 0.001)) {
+            backShadow = 1.0;
         }
         pbrIn.frontShadow = shadow;
         pbrIn.backShadow = backShadow;
@@ -1200,7 +1217,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
 
     // --- Point & Spot lights (Clustered Forward or linear fallback) ---
     var evalIn = pbrIn;
-    evalIn.thickness = max(transThick, 0.05);
+    evalIn.thickness = baseThick;
     if ((frame.pointCount | frame.spotCount) != 0u) {
         let pMax = arrayLength(&pointLights);
         let sMax = arrayLength(&spotLights);
@@ -1247,13 +1264,30 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let irradiance = textureSample(irradianceMap, iblSampler, N).rgb * iblScale;
     var diffuseIbl = kD_ibl * irradiance * baseAlbedoIbl;
     if (sssWeight > 0.001) {
-        let backIrr = textureSampleLevel(irradianceMap, iblSampler, -N, 0.0).rgb * iblScale;
-        let sigmaIbl = max(vec3<f32>(mat.subsurfaceRadius) * mat.subsurfaceRadiusScale, vec3<f32>(1e-3));
-        let transAtten = exp(-vec3<f32>(max(transThick, 0.05)) / sigmaIbl);
         let nonMetalIbl = (vec3<f32>(1.0) - F_ibl) * (1.0 - metalness) * (1.0 - transWeight);
-        let backTransIbl = backIrr * mat.subsurfaceColor * transAtten * nonMetalIbl;
-        let wrapDiffuse = nonMetalIbl * mix(irradiance, (irradiance * 0.65 + backIrr * 0.35) * mat.subsurfaceColor, sssWeight) * baseAlbedoIbl;
-        diffuseIbl = mix(diffuseIbl, wrapDiffuse, sssWeight) + backTransIbl * sssWeight * select(0.35, 1.0, sssThin);
+        if (sssThin) {
+            let backIrr = textureSampleLevel(irradianceMap, iblSampler, -N, 0.0).rgb * iblScale;
+            let sigmaIbl = max(vec3<f32>(mat.subsurfaceRadius) * mat.subsurfaceRadiusScale, vec3<f32>(1e-4));
+            let transAtten = exp(-vec3<f32>(baseThick) / sigmaIbl);
+            let backTransIbl = backIrr * mat.subsurfaceColor * transAtten * nonMetalIbl;
+            let wrapDiffuse = nonMetalIbl * mix(irradiance, (irradiance * 0.65 + backIrr * 0.35) * mat.subsurfaceColor, sssWeight) * baseAlbedoIbl;
+            diffuseIbl = mix(diffuseIbl, wrapDiffuse, sssWeight) + backTransIbl * sssWeight;
+        } else {
+            // Preserve neutral skin albedo under front ambient irradiance; soften via vertex normal
+            // and only tint the thin-region back-scattered fill.
+            let frontSoftIrr = textureSampleLevel(irradianceMap, iblSampler, Nv, 0.0).rgb * iblScale;
+            var sssIrr = mix(irradiance, frontSoftIrr, sssWeight * 0.65);
+            var backFill = vec3<f32>(0.0);
+            if (hasExplicitThick || mat.subsurfaceAnisotropy > 0.001) {
+                let backIrr = textureSampleLevel(irradianceMap, iblSampler, -Nv, 0.0).rgb * iblScale;
+                let sigmaIbl = max(vec3<f32>(mat.subsurfaceRadius) * mat.subsurfaceRadiusScale, vec3<f32>(1e-4));
+                let transAtten = exp(-vec3<f32>(baseThick) / sigmaIbl);
+                let warmTint = mix(vec3<f32>(1.0), mat.subsurfaceColor, 0.50);
+                sssIrr = mix(sssIrr, sssIrr * 0.88 + backIrr * 0.12 * warmTint, sssWeight);
+                backFill = backIrr * mat.subsurfaceColor * transAtten * nonMetalIbl * (sssWeight * 0.28);
+            }
+            diffuseIbl = nonMetalIbl * sssIrr * baseAlbedoIbl + backFill;
+        }
     }
 
     // Anisotropic bent reflection vector for IBL

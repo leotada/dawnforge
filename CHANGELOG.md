@@ -9,12 +9,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- Volumetric OpenPBR subsurface scattering (`assets/shaders/common/pbr_brdf.wgsl`, `assets/shaders/textured3d_pbr.wgsl`) now uses curvature-aware RGB diffusion with real meter-scale `subsurfaceRadius` values, separates smooth vertex-blended diffuse normals from crisp micro-normals for specular/coat, preserves sunlit diffuse energy (`1.0` at `NdotL = 1`), warms shadow penumbras without leaking light into deep shadow, removes the `0.05 m` floor when an explicit `transmissionThickness` is provided, and keeps front ambient IBL neutral instead of reddening shaded skin.
 - `parseGltfMaterialAt` (`engine.assets.gltf`) now follows the glTF 2.0 `KHR_materials_sheen` defaults (`sheenColorFactor = [0, 0, 0]`, `sheenRoughnessFactor = 0.0`) and keeps `fuzzWeight = 0.0f` when no non-zero sheen color or `sheenColorTexture` is provided, instead of defaulting to pure-white full-weight fuzz (`fuzzWeight = 1.0f`, `fuzzColor = [1, 1, 1]`).
 - `CharacterController` (`engine.physics.character`) no longer drifts sideways or creeps downhill on walkable slopes. Added customizable `stabilizeSlopes` (`true`), `lateralFriction` (`12.0f`), and `slopeSnapHeight` (`0.25f`) fields to move tangent to the ground normal, avoid lateral plane-solver deflection from walkable contacts, damp sideways velocity perpendicular to `wishDir`, and snap smoothly down slopes without feeding gravity into the plane solver.
 
 ### Added
 
 - Window maximization support: bound `SDL_MaximizeWindow` / `SDL_RestoreWindow` (`bindings.sdl3`), added `WindowOptions.maximized` (implies `SDL_WINDOW_RESIZABLE` and calls `SDL_SyncWindow` on creation), `Window.setMaximized(bool)`, `App.setMaximized(bool)`, and `WindowOptions` forwarding on `App.create` (plus a 4-argument overload so callers do not need to import `bindings.wgpu`).
+- Built-in human skin OpenPBR presets (`skin_light`, `skin_medium`, `skin_dark`) in `engine.graphics.material_presets`.
+- Lightweight PS3-style skeletal facial animation (`engine.animation.facial`): POD `FacialRig` / `FacialState` / `FacialConfig`, `extendSkeleton`, `extractFacialRig`, `stepFacial` (seeded periodic blink envelope + syllabic speech jaw oscillator), and `applyFacialRig` (pivot-preserving overlay rotation on render-only `jaw`, `eyelidL`, `eyelidR` joints using the existing `skinPalettes` buffer with zero shader or vertex-layout changes).
 - `Texture.fromMipChain` now accepts an optional `TextureDesc` (default `TextureDesc.init`, preserving `rgba8Unorm`) so prebuilt sRGB mip chains upload directly as `rgba8UnormSrgb`.
 - `TextureArray.fromMipChains` uploads prebuilt full RGBA8 mip chains per array layer with optional `TextureDesc`.
 - `loadGltfSkinnedCharacterCpuFromContainer` extracts skinned character data from an already-parsed glTF JSON root and resolved buffer slices.

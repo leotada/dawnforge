@@ -69,7 +69,7 @@ Source of truth: code > guides > `CHANGELOG.md` > plans. Project rules: [AGENTS.
 | `engine.terrain` | heightmap chunks, generation, splat, renderer, Box3D colliders | [terrain-guide.md](terrain-guide.md) |
 | `engine.water` | `WaterRenderer`, `WaterBody`, waves, queries, buoyancy, `WaterSurface` | [water-guide.md](water-guide.md) |
 | `engine.physics` | Box3D gameplay API: world, bodies, queries, joints, events, character | [physics-quickstart.md](physics-quickstart.md) |
-| `engine.animation` | ozz-animation runtime port: sampling, blending, IK, tracks, skinning, ragdoll, glTF skins, ECS | [animation-guide.md](animation-guide.md) |
+| `engine.animation` | ozz-animation runtime port: sampling, blending, IK, tracks, skinning, ragdoll, glTF skins, lightweight facial (`jaw`/`blink`), ECS | [animation-guide.md](animation-guide.md) |
 | `engine.audio` | mixer engine, DSP, spatial, OGG stream | [audio-guide.md](audio-guide.md) |
 | `engine.nav` | Recast/Detour bake, navmesh, crowd, ECS, debug draw | [navigation-guide.md](navigation-guide.md) |
 | `engine.ui` | retained UI tree, style/theme, flexbox layout, SDF text, widgets, docking | guide §6 |

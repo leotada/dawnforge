@@ -292,7 +292,39 @@ private MaterialParams makeEmissiveCyan() pure nothrow @nogc {
     return p;
 }
 
-private immutable MaterialPresetInfo[24] materialPresetCatalog = [
+private MaterialParams makeSkin(float[3] baseColor, float[3] sssColor, float sssWeight,
+                                float sssRadius, float[3] fuzzColor, float fuzzWeight) pure nothrow @nogc {
+    auto p = makeDielectric(baseColor, 0.48f, 0.26f, 1.40f, 0.92f);
+    p.subsurfaceWeight = sssWeight;
+    p.subsurfaceColor = sssColor;
+    p.subsurfaceRadius = sssRadius;
+    p.subsurfaceRadiusScale = [1.0f, 0.35f, 0.15f];
+    p.subsurfaceAnisotropy = 0.42f;
+    p.transmissionThickness = 0.035f;
+    p.coatWeight = 0.08f;
+    p.coatRoughness = 0.34f;
+    p.coatIor = 1.44f;
+    p.coatDarkening = 0.0f;
+    p.fuzzWeight = fuzzWeight;
+    p.fuzzColor = fuzzColor;
+    p.fuzzRoughness = 0.74f;
+    p.flags = MaterialFlags.geometricSpecularAa;
+    return p;
+}
+
+private MaterialParams makeSkinLight() pure nothrow @nogc {
+    return makeSkin([0.74f, 0.54f, 0.44f], [0.96f, 0.40f, 0.24f], 0.80f, 0.018f, [0.86f, 0.74f, 0.66f], 0.11f);
+}
+
+private MaterialParams makeSkinMedium() pure nothrow @nogc {
+    return makeSkin([0.52f, 0.33f, 0.23f], [0.85f, 0.33f, 0.18f], 0.72f, 0.015f, [0.68f, 0.54f, 0.44f], 0.09f);
+}
+
+private MaterialParams makeSkinDark() pure nothrow @nogc {
+    return makeSkin([0.22f, 0.13f, 0.085f], [0.62f, 0.22f, 0.11f], 0.58f, 0.011f, [0.42f, 0.32f, 0.26f], 0.07f);
+}
+
+private immutable MaterialPresetInfo[27] materialPresetCatalog = [
     makePresetInfo("matte_white",     "Neutral matte plaster/cardboard for blockouts",     makeMatteWhite()),
     makePresetInfo("clay_proto",      "Warm neutral modeling clay for greybox scenes",     makeClayProto()),
     makePresetInfo("concrete",        "Dry architectural poured concrete",                 makeConcrete()),
@@ -317,9 +349,12 @@ private immutable MaterialPresetInfo[24] materialPresetCatalog = [
     makePresetInfo("wet_stone",       "Splash-zone stone with water coat",                 makeStonePreset(wetSurfaceParams(dryStoneParams()))),
     makePresetInfo("moss_stone",      "Damp mossy stone with green fuzz",                  makeStonePreset(mossSurfaceParams(dryStoneParams()))),
     makePresetInfo("submerged_stone", "Submerged algae-tinted stone",                      makeStonePreset(submergedSurfaceParams(dryStoneParams()))),
+    makePresetInfo("skin_light",      "Light human skin with curvature-aware RGB SSS",     makeSkinLight()),
+    makePresetInfo("skin_medium",     "Medium human skin with curvature-aware RGB SSS",    makeSkinMedium()),
+    makePresetInfo("skin_dark",       "Dark human skin with melanin-tuned RGB SSS",        makeSkinDark()),
 ];
 
-private immutable string[24] materialPresetNameList = [
+private immutable string[27] materialPresetNameList = [
     "matte_white",
     "clay_proto",
     "concrete",
@@ -344,6 +379,9 @@ private immutable string[24] materialPresetNameList = [
     "wet_stone",
     "moss_stone",
     "submerged_stone",
+    "skin_light",
+    "skin_medium",
+    "skin_dark",
 ];
 
 /// Look up a named OpenPBR material preset (`@nogc pure nothrow`).
@@ -405,7 +443,7 @@ unittest {
 
     immutable names = materialPresetNames();
     immutable all = allMaterialPresets();
-    assert(names.length >= 24);
+    assert(names.length >= 27);
     assert(all.length == names.length);
 
     foreach (i, name; names) {

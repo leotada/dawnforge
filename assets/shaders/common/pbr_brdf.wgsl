@@ -4,9 +4,11 @@ const SHADOW_NEAR: f32 = 0.1;
 
 struct OpenPbrEvalInput {
     N: vec3<f32>,
+    diffuseN: vec3<f32>,
     T: vec3<f32>,
     B: vec3<f32>,
     V: vec3<f32>,
+    curvature: f32,
     baseColor: vec3<f32>,
     metalness: f32,
     diffuseRoughness: f32,
@@ -263,23 +265,50 @@ fn evalOpenPbrDirect(in: OpenPbrEvalInput, L: vec3<f32>, radiance: vec3<f32>) ->
 
     // 1b. OPBR-8: Subsurface Scattering & Thin-Walled Translucency
     if (sssW > 0.001) {
-        let sigmaT = max(vec3<f32>(in.subsurfaceRadius) * in.subsurfaceRadiusScale, vec3<f32>(1e-3));
-        let attenT = exp(-vec3<f32>(in.thickness) / sigmaT);
-        let hg = evalHenyeyGreenstein(dot(-L, V), in.subsurfaceAnisotropy);
+        let sigmaT = max(vec3<f32>(in.subsurfaceRadius) * in.subsurfaceRadiusScale, vec3<f32>(1e-4));
         let nonMetal = (1.0 - in.metalness) * (1.0 - clamp(in.transmissionWeight, 0.0, 1.0));
         if (in.thinWalled) {
+            let attenT = exp(-vec3<f32>(in.thickness) / sigmaT);
+            let hg = evalHenyeyGreenstein(dot(-L, V), in.subsurfaceAnisotropy);
             let NdotL_back = max(-rawNdotL, 0.0);
             let thinTrans = (in.subsurfaceColor / PI) * hg * attenT * NdotL_back * in.backShadow;
             slab += thinTrans * (vec3<f32>(1.0) - fDielectric) * nonMetal * sssW * radiance;
         } else {
-            let w_rgb = clamp(vec3<f32>(0.25) + 0.55 * sigmaT, vec3<f32>(0.05), vec3<f32>(0.85));
-            let wrapNum = max(vec3<f32>(rawNdotL) + w_rgb, vec3<f32>(0.0));
-            let wrapTerm = pow(wrapNum / (vec3<f32>(1.0) + w_rgb), vec3<f32>(2.0)) * (vec3<f32>(1.0) + w_rgb) * 0.5;
-            let termTint = mix(vec3<f32>(1.0), in.subsurfaceColor, clamp(1.0 - NdotL, 0.0, 1.0));
-            let wrapShadow = mix(in.backShadow, in.frontShadow, clamp(rawNdotL * 0.5 + 0.5, 0.0, 1.0));
-            let wrapLit = (baseAlbedo / PI) * wrapTerm * termTint * wrapShadow;
-            let backVol = (in.subsurfaceColor / PI) * hg * attenT * max(-rawNdotL + 0.25, 0.0) * in.backShadow;
-            slab += (wrapLit + backVol * 0.5) * (vec3<f32>(1.0) - fDielectric) * nonMetal * sssW * radiance;
+            // Smooth diffuse normal for SSS while base specular/coat keep crisp micro-normal N.
+            let diffBlend = mix(N, in.diffuseN, sssW * 0.65);
+            let Ndiff = select(N, normalize(diffBlend), dot(diffBlend, diffBlend) > 1e-6);
+            let rawNdotL_d = dot(Ndiff, L);
+
+            // Dimensionless RGB scatter width from screen-space curvature (1/m) * MFP (m).
+            let scatter = clamp(vec3<f32>(in.curvature) * sigmaT * 2.2 + sigmaT * 6.0, vec3<f32>(0.02), vec3<f32>(0.75));
+            let wrap = clamp((vec3<f32>(rawNdotL_d) + scatter) / (vec3<f32>(1.0) + scatter), vec3<f32>(0.0), vec3<f32>(1.0));
+            // Converges to 1.0 at NdotL = 1 (no sunlit albedo shift) and to Lambert as scatter -> 0.
+            let wrapDiffuse = pow(wrap, vec3<f32>(1.0) + scatter * 0.65);
+
+            // Warm hemoglobin shift in the shading terminator and cast-shadow penumbra.
+            let termMask = clamp(1.0 - max(rawNdotL_d, 0.0), 0.0, 1.0) * step(0.001, wrap.r);
+            let penumbra = in.frontShadow * (1.0 - in.frontShadow) * 4.0;
+            let scatterRatio = scatter / max(scatter.r, 1e-4);
+            let termTint = mix(vec3<f32>(1.0), mix(vec3<f32>(1.0), in.subsurfaceColor, 0.55), termMask * 0.70);
+            let shadowRgb = clamp(
+                vec3<f32>(in.frontShadow) + penumbra * 0.12 * in.subsurfaceColor * scatterRatio * sssW,
+                vec3<f32>(0.0), vec3<f32>(1.0)
+            );
+            var sssLit = (baseAlbedo / PI) * wrapDiffuse * termTint * shadowRgb;
+
+            // Backlit volumetric translucency (ears/nose/fingers) — strictly back-facing with a smooth
+            // ramp so single-tap backShadow transitions never carve a vertical seam across cheeks.
+            if (in.backShadow > 0.001 && in.thickness < 0.25) {
+                let backFacing = smoothstep(0.0, -0.55, rawNdotL_d);
+                if (backFacing > 0.001) {
+                    let attenT = exp(-vec3<f32>(in.thickness) / sigmaT);
+                    let hg = min(evalHenyeyGreenstein(dot(-L, V), in.subsurfaceAnisotropy), 1.6);
+                    let backTint = mix(vec3<f32>(0.35), baseAlbedo, 0.65);
+                    let backVol = (in.subsurfaceColor * backTint / PI) * hg * attenT * backFacing * in.backShadow;
+                    sssLit += backVol * 0.28;
+                }
+            }
+            slab += sssLit * (vec3<f32>(1.0) - fDielectric) * nonMetal * sssW * radiance;
         }
     }
 
@@ -329,9 +358,11 @@ fn evalBRDF(N: vec3<f32>, V: vec3<f32>, L: vec3<f32>, albedo: vec3<f32>,
     let B = cross(N, T);
     var inp: OpenPbrEvalInput;
     inp.N = N;
+    inp.diffuseN = N;
     inp.T = T;
     inp.B = B;
     inp.V = V;
+    inp.curvature = 0.0;
     inp.baseColor = albedo;
     inp.metalness = metallic;
     inp.diffuseRoughness = 0.0;
