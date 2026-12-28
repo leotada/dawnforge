@@ -7,7 +7,7 @@ module engine.assets.zstd;
 
 import zipd.compressor.scratch : allocScratch, freeScratch;
 import zipd.compressor.zstd_dec : zstdDecode;
-import zipd.compressor.zstd_enc : zstdEncodeBound, zstdEncodeFrame;
+import zipd.compressor.zstd_enc : ZstdEncContext, zstdEncodeBound, zstdEncodeFrame, zstdEncodeFrameWithContext;
 import zipd.compressor.zstd_frame : parseZstdFrameHeader;
 
 @safe:
@@ -26,18 +26,23 @@ int zstdMaxLevel() nothrow @nogc {
     return 9;
 }
 
-/// Compress `src` into `dst` as one zstd frame (with content size and checksum). `level` is clamped to
-/// `zstdMinLevel .. zstdMaxLevel`. `dst` should hold `zstdCompressBound(src.length)` bytes; a smaller `dst` is accepted
-/// when the result happens to fit (it is staged in a temporary buffer). Returns false and leaves `written` = 0 on
-/// failure.
-bool zstdCompress(const(ubyte)[] src, ubyte[] dst, int level, out size_t written) nothrow @nogc {
+/// Reusable per-worker ZSTD compressor holding scratch buffers across multiple calls.
+struct ZstdCompressor {
+    private ZstdEncContext ctx;
+
+    @disable this(this);
+}
+
+/// Compress `src` into `dst` as one zstd frame reusing scratch buffers in `comp`.
+/// Identical semantics and output format to `zstdCompress`, without per-call context allocation.
+bool zstdCompressWithContext(ref ZstdCompressor comp, const(ubyte)[] src, ubyte[] dst, int level, out size_t written) nothrow @nogc {
     written = 0;
     if (dst.length == 0)
         return false;
     immutable lv = cast(uint)(level < zstdMinLevel ? zstdMinLevel : (level > zstdMaxLevel ? zstdMaxLevel : level));
     immutable bound = zstdCompressBound(src.length);
     if (dst.length >= bound) {
-        auto r = zstdEncodeFrame(src, dst, lv);
+        auto r = zstdEncodeFrameWithContext(comp.ctx, src, dst, lv);
         if (!r.ok)
             return false;
         written = r.value;
@@ -48,12 +53,21 @@ bool zstdCompress(const(ubyte)[] src, ubyte[] dst, int level, out size_t written
         return false;
     scope (exit)
         freeScratch(tmp);
-    auto r = zstdEncodeFrame(src, tmp, lv);
+    auto r = zstdEncodeFrameWithContext(comp.ctx, src, tmp, lv);
     if (!r.ok || r.value > dst.length)
         return false;
     dst[0 .. r.value] = tmp[0 .. r.value];
     written = r.value;
     return true;
+}
+
+/// Compress `src` into `dst` as one zstd frame (with content size and checksum). `level` is clamped to
+/// `zstdMinLevel .. zstdMaxLevel`. `dst` should hold `zstdCompressBound(src.length)` bytes; a smaller `dst` is accepted
+/// when the result happens to fit (it is staged in a temporary buffer). Returns false and leaves `written` = 0 on
+/// failure.
+bool zstdCompress(const(ubyte)[] src, ubyte[] dst, int level, out size_t written) nothrow @nogc {
+    ZstdCompressor comp;
+    return zstdCompressWithContext(comp, src, dst, level, written);
 }
 
 /// Original size stored in the frame header (Frame_Content_Size), or -1 when it is missing or the data is not a zstd
@@ -144,6 +158,35 @@ ubyte[] zstdDecompressToArray(const(ubyte)[] src) {
     }
     assert(GC.stats().usedSize == before, "zstd codec touched the GC heap");
     assert(out_ == data);
+}
+
+@("zstd.compressorReuse") unittest {
+    import core.memory : GC;
+
+    ubyte[][] payloads;
+    foreach (sz; [64, 512, 4096, 150_000]) {
+        auto buf = new ubyte[sz];
+        foreach (i, ref b; buf)
+            b = cast(ubyte)((i * 7 + sz) % 17 + (i >> 8));
+        payloads ~= buf;
+    }
+
+    ZstdCompressor comp;
+    auto dstReuse = new ubyte[zstdCompressBound(150_000)];
+    auto dstOnce = new ubyte[zstdCompressBound(150_000)];
+    size_t n1, n2;
+
+    // Warm up context
+    assert(zstdCompressWithContext(comp, payloads[0], dstReuse, 3, n1));
+    immutable before = GC.stats().usedSize;
+    foreach (lv; [1, 3, 6]) {
+        foreach (p; payloads) {
+            assert(zstdCompressWithContext(comp, p, dstReuse, lv, n1));
+            assert(zstdCompress(p, dstOnce, lv, n2));
+            assert(n1 == n2 && dstReuse[0 .. n1] == dstOnce[0 .. n2]);
+        }
+    }
+    assert(GC.stats().usedSize == before, "ZstdCompressor reuse touched the GC heap");
 }
 
 @("zstd.corruptAndTruncated") unittest {

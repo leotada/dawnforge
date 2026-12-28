@@ -7,6 +7,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- Reusable per-worker `ZstdCompressor` and `zstdCompressWithContext` (`engine.assets.zstd`).
+- Single-pass / parallel multi-pattern Wu-Manber obfuscation verifier (`engine.assets.pak_verify`: `scanPakObfuscation`, `scanPakObfuscationParallel`) replacing `O(N * M)` `canFind` scans in `ExportPipeline` and `dawnforge-pak`.
+- Content-addressed disk cache for pre-encryption Zstd `GEPK` v2 payloads (`engine.assets.pak_cache`) and cached static engine archive builder with parallel LDC batch compilation (`editor.export_cache`).
+- Binary-append self-embedded pak support (`engine.assets.pak_self`: `appendAssetPakToBinary`, `readAppendedAssetPakInfo`, `mountAssetPakFromBinary`, `mountSelfAssetPak`) using a 24-byte `GEPKTAIL` EOF footer with read-only `mmap` / `MapViewOfFile`.
+- Export CLI flags `--embed-mode=<auto|append|import>`, `--pak-level=<0..9>`, `--cache-dir=<dir>`, and `--no-cache` (`tools/export_main.d`, `BuildExportOptions`), plus per-stage `MonoTime` timing logs in `ExportPipeline`.
+
+### Changed
+
+- Parallelized `buildAssetPak` / `buildAssetPakCached` (`engine.assets.pak_build`) with largest-first scheduling, per-worker `ZstdCompressor` reuse, `O(N)` duplicate hash detection, and 64-bit word XOR in `pakCrypt` (`engine.assets.pak`).
+- `readAssetFromPakWithToc` avoids redundant TOC decryption in `tools/pak_main.d --verify`, and chunk verification in `ExportPipeline` uses an `O(1)` hash-set lookup.
+- `gltfHasAnimations` (`engine.animation.offline.gltf_import` via `readGltfJsonOnly` in `engine.animation.gltf_common`) reads only the GLB JSON chunk and pre-filters for `"animations"` before invoking `parseJSON`; `refreshOzzCaches` checks staleness in parallel when scanning >= 8 files.
+- `ExportPipeline.packageOutputArchive` uses `pigz` when available on Linux (and `-1` fast deflate for protected bundles), and loose asset copying runs in parallel with deduplicated `mkdirRecurse`.
+- Slimmed the `export` DUB configuration (`dflags: ["-i"]`, no SDL/WGPU/Box3D deps) and added `dflags-release-ldc: ["-O3"]` to `export` and `pak`.
+
 ## [2.2.1] - 2026-12-27
 
 ### Added

@@ -139,9 +139,21 @@ bool refreshOzzCaches(string rootDir, out string[] messages, out string[] writte
         immutable ext = extension(e.name);
         if (ext == ".gltf" || ext == ".glb") sources ~= e.name;
     }
+    bool[] stale = new bool[sources.length];
+    if (sources.length >= 8) {
+        import std.parallelism : parallel;
+        import std.range : iota;
+        foreach (i; parallel(iota(sources.length), 1)) {
+            stale[i] = ozzCacheStale(sources[i]);
+        }
+    } else {
+        foreach (i, src; sources) {
+            stale[i] = ozzCacheStale(src);
+        }
+    }
     bool ok = true;
-    foreach (src; sources) {
-        if (!ozzCacheStale(src)) continue;
+    foreach (i, src; sources) {
+        if (!stale[i]) continue;
         string message;
         string[] w;
         if (refreshOzzCache(src, message, w)) {
@@ -225,4 +237,32 @@ unittest {
     // A glTF without animations and without a cache is left alone.
     write(buildPath(dir, "prop.gltf"), `{"asset":{"version":"2.0"},"scenes":[{"nodes":[]}]}`);
     assert(!ozzCacheStale(buildPath(dir, "prop.gltf")));
+
+    // A glTF with empty animations array is left alone.
+    write(buildPath(dir, "empty_anim.gltf"), `{"asset":{"version":"2.0"},"animations":[]}`);
+    assert(!ozzCacheStale(buildPath(dir, "empty_anim.gltf")));
+
+    // Binary GLB header-only check skips large BIN chunk cleanly.
+    static ubyte[] makeGlb(string jsonText, size_t binLen) {
+        import std.bitmanip : nativeToLittleEndian;
+        auto pad = (4 - (jsonText.length & 3)) & 3;
+        immutable uint jsonLen = cast(uint)(jsonText.length + pad);
+        immutable uint total = cast(uint)(12 + 8 + jsonLen + 8 + binLen);
+        auto b = new ubyte[total];
+        b[0 .. 4] = nativeToLittleEndian(0x46546C67u);
+        b[4 .. 8] = nativeToLittleEndian(2u);
+        b[8 .. 12] = nativeToLittleEndian(total);
+        b[12 .. 16] = nativeToLittleEndian(jsonLen);
+        b[16 .. 20] = nativeToLittleEndian(0x4E4F534Au);
+        b[20 .. 20 + jsonText.length] = cast(const(ubyte)[]) jsonText;
+        foreach (k; 0 .. pad) b[20 + jsonText.length + k] = ' ';
+        immutable size_t binOff = 20 + jsonLen;
+        b[binOff .. binOff + 4] = nativeToLittleEndian(cast(uint) binLen);
+        b[binOff + 4 .. binOff + 8] = nativeToLittleEndian(0x004E4942u);
+        return b;
+    }
+    write(buildPath(dir, "static_big.glb"), makeGlb(`{"asset":{"version":"2.0"}}`, 128 * 1024));
+    assert(!ozzCacheStale(buildPath(dir, "static_big.glb")));
+    write(buildPath(dir, "anim_big.glb"), makeGlb(`{"asset":{"version":"2.0"},"animations":[{"name":"w"}]}`, 128 * 1024));
+    assert(ozzCacheStale(buildPath(dir, "anim_big.glb")));
 }

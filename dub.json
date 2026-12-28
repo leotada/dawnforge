@@ -145,21 +145,27 @@
             "targetType": "executable",
             "targetName": "dawnforge-export",
             "mainSourceFile": "tools/export_main.d",
-            "sourcePaths": ["source/engine", "source/bindings", "source/editor", "tools"],
-            "importPaths": ["source", "source/bindings/box3d", "source/bindings/recast", "source/editor", "tools"],
+            "sourcePaths": [],
+            "importPaths": ["source", "vendor/zipd", "tools"],
+            "sourceFiles": [
+                "tools/export_main.d",
+                "source/editor/build_export.d",
+                "source/editor/export_cache.d"
+            ],
             "excludedSourceFiles": [
-                "source/editor/main.d",
-                "source/editor/editor_app.d",
-                "source/editor/panels/*",
-                "tools/lint.d",
-                "tools/pak_main.d",
-                "tools/df/*",
-                "tools/player/*",
-                "tools/spikes/*",
-                "tools/ozz/*",
-                "tools/meshopt-oracle/*",
-                "tools/benchmarks/*"
-            ]
+                "source/engine/*",
+                "source/bindings/*",
+                "source/bindings/box3d/box3d_import.c",
+                "source/bindings/stb_vorbis/stb_vorbis_import.c",
+                "source/bindings/recast/recast_import.c",
+                "source/demo/*",
+                "vendor/zipd/*"
+            ],
+            "dflags": ["-i"],
+            "dflags-release-ldc": ["-O3"],
+            "libs": [],
+            "lflags-linux": ["--as-needed"],
+            "versions": ["NoSDL", "NoWGPU", "NoAssetFile"]
         },
         {
             "name": "pak",
@@ -171,6 +177,10 @@
             "sourceFiles": [
                 "tools/pak_main.d",
                 "source/engine/assets/pak.d",
+                "source/engine/assets/pak_build.d",
+                "source/engine/assets/pak_cache.d",
+                "source/engine/assets/pak_self.d",
+                "source/engine/assets/pak_verify.d",
                 "source/engine/assets/zstd.d",
                 "source/engine/core/gc.d",
                 "vendor/zipd/zipd/compressor/errors.d",
@@ -202,6 +212,7 @@
                 "source/bindings/box3d/box3d_import.c",
                 "source/bindings/recast/recast_import.c"
             ],
+            "dflags-release-ldc": ["-O3"],
             "libs": [],
             "versions": ["NoSDL", "NoWGPU", "NoAssetFile"]
         },

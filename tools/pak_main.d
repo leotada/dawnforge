@@ -3,7 +3,7 @@
 module tools.pak_main;
 
 import core.stdc.stdlib : exit;
-import std.algorithm : canFind, sort;
+import std.algorithm : sort;
 import std.conv : to;
 import std.file : dirEntries, exists, isDir, mkdirRecurse, read, SpanMode, write;
 import std.path : absolutePath, baseName, buildPath, dirName, relativePath;
@@ -16,7 +16,8 @@ import engine.assets.pak :
     packDirectoryToPak,
     PakEntry,
     parseAssetPakToc,
-    readAssetFromPak;
+    readAssetFromPakWithToc;
+import engine.assets.pak_verify : scanPakObfuscationParallel;
 
 @safe:
 
@@ -68,15 +69,6 @@ private bool verifyPackedDirectory(
         return false;
     }
 
-    if (pakBytes.canFind(cast(const(ubyte)[]) "glTF\x02\x00\x00\x00")) {
-        writeErr("Verify failed: plaintext GLB magic header found in pak");
-        return false;
-    }
-    if (pakBytes.canFind(cast(const(ubyte)[]) "\x89PNG\r\n\x1a\n")) {
-        writeErr("Verify failed: plaintext PNG magic header found in pak");
-        return false;
-    }
-
     immutable string absInputDir = absolutePath(inputDir);
     string[] relPaths;
     foreach (entry; dirEntries(absInputDir, SpanMode.depth)) {
@@ -91,16 +83,17 @@ private bool verifyPackedDirectory(
         return false;
     }
 
+    string obfReport;
+    if (!scanPakObfuscationParallel(pakBytes, relPaths, obfReport)) {
+        writeErr("Verify failed: %s", obfReport);
+        return false;
+    }
+
     immutable string normPrefix = normalizePakPath(pathPrefix);
     foreach (rel; relPaths) {
-        immutable string leaf = baseName(rel);
-        if (leaf.length >= 5 && pakBytes.canFind(cast(const(ubyte)[]) leaf)) {
-            writeErr("Verify failed: plaintext filename '%s' leaked into pak", leaf);
-            return false;
-        }
         immutable string keyPath = normPrefix.length > 0 ? (normPrefix ~ "/" ~ rel) : rel;
         ubyte[] decrypted;
-        if (!readAssetFromPak(pakBytes, key, keyPath, decrypted)) {
+        if (!readAssetFromPakWithToc(pakBytes, toc, key, keyPath, decrypted)) {
             writeErr("Verify failed: missing key entry '%s'", keyPath);
             return false;
         }

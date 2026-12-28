@@ -18,7 +18,11 @@ import std.exception : enforce;
 import std.file : dirEntries, exists, isDir, isFile, read, SpanMode;
 import std.path : absolutePath, buildPath, relativePath;
 
-import engine.assets.zstd : zstdCompress, zstdCompressBound, zstdContentSize, zstdDecompress;
+public import engine.assets.pak_build : buildAssetPak, buildAssetPakCached;
+public import engine.assets.pak_self :
+    appendAssetPakToBinary, GEPK_TAIL_SIZE, mountAssetPakFromBinary, mountSelfAssetPak, readAppendedAssetPakInfo;
+import engine.assets.pak_self : releaseSelfPakMapping;
+import engine.assets.zstd : zstdContentSize, zstdDecompress;
 import engine.core.gc : gcReclaimToOs;
 
 @safe:
@@ -27,13 +31,12 @@ enum ulong DEFAULT_ASSET_PAK_KEY = 0x4745_504B_5052_4F54UL;
 enum uint GEPK_VERSION = 2;
 enum int DEFAULT_PAK_COMPRESSION_LEVEL = 3;
 
-private enum ubyte[4] GEPK_MAGIC = [0x47, 0x45, 0x50, 0x4B]; // "GEPK"
-private enum size_t HEADER_SIZE = 16;
-private enum size_t ENTRY_SIZE = 40;
-private enum size_t TOC_TAG_SIZE = 8;
-private enum ulong TOC_TAG_VALUE = 0x5645_5249_4659_3031UL;
-private enum ulong TOC_SALT_ID = 0x4745_504B_544F_4331UL;
-private enum size_t MIN_COMPRESS_INPUT_BYTES = 64;
+package(engine.assets) enum ubyte[4] GEPK_MAGIC = [0x47, 0x45, 0x50, 0x4B]; // "GEPK"
+package(engine.assets) enum size_t HEADER_SIZE = 16;
+package(engine.assets) enum size_t ENTRY_SIZE = 40;
+package(engine.assets) enum size_t TOC_TAG_SIZE = 8;
+package(engine.assets) enum ulong TOC_TAG_VALUE = 0x5645_5249_4659_3031UL;
+package(engine.assets) enum ulong TOC_SALT_ID = 0x4745_504B_544F_4331UL;
 private enum size_t PAK_TRANSIENT_RECLAIM_THRESHOLD = 16 * 1024 * 1024;
 
 /// Per-entry payload storage method inside a `GEPK` v2 archive.
@@ -92,21 +95,21 @@ PakStats computePakStats(scope const(PakEntry)[] entries) pure nothrow @nogc {
     return s;
 }
 
-private void writeU32LE(scope ubyte[] dst, uint v) pure nothrow @nogc {
+package(engine.assets) void writeU32LE(scope ubyte[] dst, uint v) pure nothrow @nogc {
     dst[0] = cast(ubyte)(v & 0xFF); dst[1] = cast(ubyte)((v >> 8) & 0xFF);
     dst[2] = cast(ubyte)((v >> 16) & 0xFF); dst[3] = cast(ubyte)((v >> 24) & 0xFF);
 }
 
-private uint readU32LE(scope const(ubyte)[] src) pure nothrow @nogc {
+package(engine.assets) uint readU32LE(scope const(ubyte)[] src) pure nothrow @nogc {
     return cast(uint) src[0] | (cast(uint) src[1] << 8)
         | (cast(uint) src[2] << 16) | (cast(uint) src[3] << 24);
 }
 
-private void writeU64LE(scope ubyte[] dst, ulong v) pure nothrow @nogc {
+package(engine.assets) void writeU64LE(scope ubyte[] dst, ulong v) pure nothrow @nogc {
     foreach (i; 0 .. 8) dst[i] = cast(ubyte)((v >> (i * 8)) & 0xFF);
 }
 
-private ulong readU64LE(scope const(ubyte)[] src) pure nothrow @nogc {
+package(engine.assets) ulong readU64LE(scope const(ubyte)[] src) pure nothrow @nogc {
     ulong v = 0;
     foreach (i; 0 .. 8) v |= cast(ulong) src[i] << (i * 8);
     return v;
@@ -172,7 +175,11 @@ void pakCrypt(scope ubyte[] data, ulong key, ulong pathHash, ulong salt) pure no
         z = (z ^ (z >> 30)) * 0xBF58_476D_1CE4_E5B9UL;
         z = (z ^ (z >> 27)) * 0x94D0_49BB_1331_11EBUL;
         ulong ks = z ^ (z >> 31);
-        foreach (b; 0 .. 8) data[i + b] ^= cast(ubyte)((ks >> (b * 8)) & 0xFF);
+        version (LittleEndian) {
+            () @trusted { *cast(ulong*)(data.ptr + i) ^= ks; }();
+        } else {
+            foreach (b; 0 .. 8) data[i + b] ^= cast(ubyte)((ks >> (b * 8)) & 0xFF);
+        }
         i += 8;
     }
     if (i < data.length) {
@@ -184,119 +191,6 @@ void pakCrypt(scope ubyte[] data, ulong key, ulong pathHash, ulong salt) pure no
         size_t b = 0;
         while (i < data.length) { data[i] ^= cast(ubyte)((ks >> (b * 8)) & 0xFF); i++; b++; }
     }
-}
-
-/// Fast-path check for payloads that are already entropy-coded (PNG, JPG, OGG, WebP, Zstd, Gzip, Zip,
-/// and KTX2 with non-zero supercompressionScheme). Uncompressed KTX2 (`scheme == 0`) still compresses.
-private bool isPrecompressedMagic(scope const(ubyte)[] data) pure nothrow @nogc {
-    if (data.length >= 8 && data[0 .. 8] == cast(const(ubyte)[]) "\x89PNG\r\n\x1a\n")
-        return true;
-    if (data.length >= 3 && data[0] == 0xFF && data[1] == 0xD8 && data[2] == 0xFF)
-        return true;
-    if (data.length >= 4 && data[0 .. 4] == cast(const(ubyte)[]) "OggS")
-        return true;
-    if (data.length >= 12
-        && data[0 .. 4] == cast(const(ubyte)[]) "RIFF"
-        && data[8 .. 12] == cast(const(ubyte)[]) "WEBP")
-        return true;
-    if (data.length >= 4 && data[0] == 0x28 && data[1] == 0xB5 && data[2] == 0x2F && data[3] == 0xFD)
-        return true;
-    if (data.length >= 2 && data[0] == 0x1F && data[1] == 0x8B)
-        return true;
-    if (data.length >= 4 && data[0] == 'P' && data[1] == 'K' && data[2] == 0x03 && data[3] == 0x04)
-        return true;
-    if (data.length >= 48
-        && data[0 .. 12] == cast(const(ubyte)[]) "\xABKTX 20\xBB\r\n\x1A\n"
-        && readU32LE(data[44 .. 48]) != 0)
-        return true;
-    return false;
-}
-
-/// Build an encrypted `GEPK` v2 container from in-memory inputs, compressing each
-/// entry with zstd before encryption when smaller (`compressionLevel == 0` disables compression).
-ubyte[] buildAssetPak(
-    scope const(PakInput)[] inputs,
-    ulong key,
-    uint tocSeed = 0x4745_504BU,
-    int compressionLevel = DEFAULT_PAK_COMPRESSION_LEVEL
-) @safe {
-    immutable size_t count = inputs.length;
-    immutable size_t tocBytesLen = count * ENTRY_SIZE + TOC_TAG_SIZE;
-    immutable size_t dataStart = HEADER_SIZE + tocBytesLen;
-
-    ulong[] hashes = new ulong[count];
-    const(ubyte)[][] payloads = new const(ubyte)[][count];
-    PakCompression[] methods = new PakCompression[count];
-
-    ubyte[] compressScratch;
-    size_t totalPayload = 0;
-
-    foreach (idx, ref inp; inputs) {
-        immutable ulong h = pakPathHash(inp.path);
-        foreach (prev; hashes[0 .. idx]) {
-            enforce(prev != h, "buildAssetPak: duplicate or colliding normalized path hash for " ~ inp.path);
-        }
-        hashes[idx] = h;
-
-        const(ubyte)[] chosen = inp.data;
-        PakCompression method = PakCompression.stored;
-
-        if (compressionLevel > 0
-            && inp.data.length >= MIN_COMPRESS_INPUT_BYTES
-            && !isPrecompressedMagic(inp.data))
-        {
-            immutable size_t bound = zstdCompressBound(inp.data.length);
-            if (compressScratch.length < bound) {
-                compressScratch = new ubyte[bound];
-            }
-            size_t written = 0;
-            if (zstdCompress(inp.data, compressScratch, compressionLevel, written)
-                && written > 0
-                && written < inp.data.length)
-            {
-                chosen = compressScratch[0 .. written].dup;
-                method = PakCompression.zstd;
-            }
-        }
-
-        payloads[idx] = chosen;
-        methods[idx] = method;
-        totalPayload += chosen.length;
-    }
-
-    ubyte[] pak = new ubyte[dataStart + totalPayload];
-    pak[0 .. 4] = GEPK_MAGIC[];
-    writeU32LE(pak[4 .. 8], GEPK_VERSION);
-    writeU32LE(pak[8 .. 12], cast(uint) count);
-    writeU32LE(pak[12 .. 16], tocSeed);
-
-    size_t cursor = dataStart;
-    foreach (idx, ref inp; inputs) {
-        immutable ulong h = hashes[idx];
-        immutable ulong off = cast(ulong) cursor;
-        immutable ulong packedSz = cast(ulong) payloads[idx].length;
-        immutable ulong rawSz = cast(ulong) inp.data.length;
-
-        immutable size_t tocOff = HEADER_SIZE + idx * ENTRY_SIZE;
-        writeU64LE(pak[tocOff .. tocOff + 8], h);
-        writeU64LE(pak[tocOff + 8 .. tocOff + 16], off);
-        writeU64LE(pak[tocOff + 16 .. tocOff + 24], packedSz);
-        writeU64LE(pak[tocOff + 24 .. tocOff + 32], rawSz);
-        pak[tocOff + 32] = cast(ubyte) methods[idx];
-        pak[tocOff + 33 .. tocOff + 40] = 0;
-
-        if (packedSz > 0) {
-            pak[cursor .. cursor + cast(size_t) packedSz] = payloads[idx][];
-            pakCrypt(pak[cursor .. cursor + cast(size_t) packedSz], key, h, off * 0x9E37_79B9_7F4A_7C15UL);
-        }
-        cursor += cast(size_t) packedSz;
-    }
-
-    immutable size_t tagOff = HEADER_SIZE + count * ENTRY_SIZE;
-    writeU64LE(pak[tagOff .. tagOff + TOC_TAG_SIZE], TOC_TAG_VALUE);
-    pakCrypt(pak[HEADER_SIZE .. HEADER_SIZE + tocBytesLen], key, TOC_SALT_ID, cast(ulong) tocSeed);
-
-    return pak;
 }
 
 /// Decrypt and validate the `GEPK` v2 table of contents.
@@ -423,6 +317,17 @@ private bool extractWithEntries(
     return false;
 }
 
+/// Extract, decrypt, and decompress one asset using a previously decoded TOC.
+bool readAssetFromPakWithToc(
+    scope const(ubyte)[] pakBytes,
+    scope const(PakEntry)[] entries,
+    ulong key,
+    scope const(char)[] path,
+    out ubyte[] outBytes
+) @safe {
+    return extractWithEntries(pakBytes, entries, key, path, outBytes);
+}
+
 /// Extract, decrypt, and decompress one asset directly from raw `GEPK` v2 bytes.
 bool readAssetFromPak(scope const(ubyte)[] pakBytes, ulong key, scope const(char)[] path, out ubyte[] outBytes) @safe {
     outBytes = null;
@@ -484,6 +389,7 @@ bool mountAssetPak(const(ubyte)[] pakBytes, ulong key, bool allowDiskFallback = 
         return false;
     }
     () @trusted {
+        releaseSelfPakMapping();
         g_mountedPak.mounted = true;
         g_mountedPak.allowDiskFallback = allowDiskFallback;
         g_mountedPak.key = key;
@@ -504,6 +410,7 @@ bool mountAssetPakFile(string pakPath, ulong key, bool allowDiskFallback = false
 
 /// Unmount the active asset pack and return to disk loading.
 void unmountAssetPak() nothrow @nogc @trusted {
+    releaseSelfPakMapping();
     g_mountedPak.mounted = false;
     g_mountedPak.allowDiskFallback = false;
     g_mountedPak.key = 0;

@@ -2,21 +2,28 @@
 /// Supports static self-contained release builds across Linux, Windows, macOS, and Web (WASM + WebGPU).
 module editor.build_export;
 
+import core.time : Duration, MonoTime;
 import std.algorithm : any, canFind, sort;
 import std.array : join, replace;
 import std.file : copy, dirEntries, exists, getAttributes, isDir, isFile, mkdirRecurse, read, readText, remove, rmdirRecurse, setAttributes, SpanMode, thisExePath, write;
 import std.format : format;
+import std.parallelism : parallel;
 import std.path : absolutePath, baseName, buildPath, dirName, extension, relativePath;
 import std.process : environment, execute, executeShell;
+import std.range : iota;
 import std.string : split, strip, toLower;
+import editor.export_cache : buildOrReuseEngineArchive, EngineArchiveRequest;
 import engine.assets.pak :
-    buildAssetPak,
+    appendAssetPakToBinary,
+    buildAssetPakCached,
     collectDirectoryPakInputs,
     computePakStats,
     DEFAULT_ASSET_PAK_KEY,
-    pakContains,
+    DEFAULT_PAK_COMPRESSION_LEVEL,
     PakEntry,
+    pakPathHash,
     parseAssetPakToc;
+import engine.assets.pak_verify : scanPakObfuscation, scanPakObfuscationParallel;
 import engine.core.gc : gcReclaimToOs;
 import engine.core.log : err, info, warn;
 
@@ -70,6 +77,30 @@ struct BuildExportOptions {
     ulong assetPakKey = 0;           /// 64-bit encryption key (0 => DEFAULT_ASSET_PAK_KEY).
     string[] extraLinkFlags;         /// Extra `emcc` link flags (web exports only).
     bool verifyStatic = true;        /// Run ELF DT_NEEDED / ldd / obfuscation verification on Linux static exports.
+    string cacheDir = "";            /// Cache directory for Zstd pak entries & engine archive (auto if empty).
+    bool enableCache = true;         /// Enable incremental pak/engine caching (`--no-cache` disables).
+    int pakCompressionLevel = DEFAULT_PAK_COMPRESSION_LEVEL; /// GEPK v2 zstd level (0 = store only, 1..9).
+    string embedMode = "auto";       /// Pak embedding mode: "auto" | "append" (GEPKTAIL) | "import" (-J).
+}
+
+private struct ExportTimings {
+    MonoTime startAll;
+    string[] entries;
+
+    void begin() @trusted {
+        startAll = MonoTime.currTime();
+        entries = null;
+    }
+
+    void record(string label, MonoTime stageStart) @trusted {
+        immutable ms = (MonoTime.currTime() - stageStart).total!"msecs";
+        entries ~= format("%s=%.2fs", label, cast(double) ms / 1000.0);
+    }
+
+    string summary() @trusted {
+        immutable totalMs = (MonoTime.currTime() - startAll).total!"msecs";
+        return format("Export timings: %s total=%.2fs", entries.join(" "), cast(double) totalMs / 1000.0);
+    }
 }
 
 private struct TargetSpec {
@@ -539,35 +570,52 @@ struct ExportPipeline {
         scope const(string)[] sampleFilenames,
         out string outReport
     ) pure {
-        if (pakBytes.canFind(cast(const(ubyte)[]) "glTF\x02\x00\x00\x00")) {
-            outReport = "Asset pak contains unencrypted GLB header";
-            return false;
-        }
-        if (pakBytes.canFind(cast(const(ubyte)[]) "\x89PNG\r\n\x1a\n")) {
-            outReport = "Asset pak contains unencrypted PNG header";
-            return false;
-        }
-        foreach (name; sampleFilenames) {
-            auto leaf = baseName(name);
-            if (leaf.length >= 5 && pakBytes.canFind(cast(const(ubyte)[]) leaf)) {
-                outReport = "Asset pak contains plaintext filename: " ~ leaf;
-                return false;
-            }
-        }
-        outReport = format("Verified GEPK obfuscation across %d asset entries (%d bytes)",
-            cast(int) sampleFilenames.length, cast(int) pakBytes.length);
-        return true;
+        return scanPakObfuscation(pakBytes, sampleFilenames, outReport);
     }
 
-    /// Collect source files and compiler flags for an external game project static build.
-    static string[] buildProjectCompileArgs(
+    /// Collect engine, binding, pure-D zstd (`vendor/zipd`), and ImportC source files for static builds.
+    static string[] collectEngineSources(string engineRoot) @trusted {
+        string[] engineFiles;
+        immutable engineModDir = buildPath(engineRoot, "source/engine");
+        foreach (entry; dirEntries(engineModDir, SpanMode.depth)) {
+            if (!entry.isFile || extension(entry.name) != ".d") continue;
+            auto rel = relativePath(entry.name, engineModDir).replace("\\", "/");
+            if (rel == "hotreload/loader.d" || rel == "hotreload/reload.d") continue;
+            engineFiles ~= entry.name;
+        }
+        immutable bindingsDir = buildPath(engineRoot, "source/bindings");
+        foreach (entry; dirEntries(bindingsDir, SpanMode.depth)) {
+            if (entry.isFile && extension(entry.name) == ".d") {
+                engineFiles ~= entry.name;
+            }
+        }
+        // Pure-D zstd codec (engine.assets.zstd imports zipd.compressor.*); same set as dub.json `sourcePaths`.
+        immutable zipdDir = buildPath(engineRoot, "vendor/zipd");
+        if (exists(zipdDir)) {
+            foreach (entry; dirEntries(zipdDir, SpanMode.depth)) {
+                if (entry.isFile && extension(entry.name) == ".d") {
+                    engineFiles ~= entry.name;
+                }
+            }
+        }
+        engineFiles.sort();
+        engineFiles ~= buildPath(engineRoot, "source/bindings/box3d/box3d_import.c");
+        engineFiles ~= buildPath(engineRoot, "source/bindings/stb_vorbis/stb_vorbis_import.c");
+        engineFiles ~= buildPath(engineRoot, "source/bindings/recast/recast_import.c");
+        return engineFiles;
+    }
+
+    private static string[] buildProjectCompileArgsImpl(
         const ref BuildExportOptions opts,
         string compilerBin,
         string projRoot,
         string engineRoot,
         string objDir,
         string destBin,
-        string pakStageDir = ""
+        string pakStageDir,
+        bool emitProtectedVersion,
+        string engineArchivePath,
+        const(string)[] precollectedGameFiles = null
     ) @trusted {
         immutable tgt = effectiveTarget(opts);
         immutable bool symGc = opts.enableSymGc || opts.useCardBarrier;
@@ -600,8 +648,10 @@ struct ExportPipeline {
         }
 
         addVersion("StaticSDLDeps");
-        if (opts.embedAssetsPak && pakStageDir.length > 0) {
+        if (pakStageDir.length > 0) {
             args ~= "-J" ~ pakStageDir;
+            addVersion("ProtectedAssets");
+        } else if (emitProtectedVersion) {
             addVersion("ProtectedAssets");
         }
         if (symGc) {
@@ -615,44 +665,25 @@ struct ExportPipeline {
 
         args ~= ["-od=" ~ objDir, "-of=" ~ destBin];
 
-        string[] gameFiles;
-        immutable srcDirPath = buildPath(projRoot, opts.sourceDir);
-        foreach (entry; dirEntries(srcDirPath, SpanMode.depth)) {
-            if (entry.isFile && extension(entry.name) == ".d") {
-                gameFiles ~= entry.name;
-            }
-        }
-        gameFiles.sort();
-        args ~= gameFiles;
-
-        string[] engineFiles;
-        immutable engineModDir = buildPath(engineRoot, "source/engine");
-        foreach (entry; dirEntries(engineModDir, SpanMode.depth)) {
-            if (!entry.isFile || extension(entry.name) != ".d") continue;
-            auto rel = relativePath(entry.name, engineModDir).replace("\\", "/");
-            if (rel == "hotreload/loader.d" || rel == "hotreload/reload.d") continue;
-            engineFiles ~= entry.name;
-        }
-        immutable bindingsDir = buildPath(engineRoot, "source/bindings");
-        foreach (entry; dirEntries(bindingsDir, SpanMode.depth)) {
-            if (entry.isFile && extension(entry.name) == ".d") {
-                engineFiles ~= entry.name;
-            }
-        }
-        // Pure-D zstd codec (engine.assets.zstd imports zipd.compressor.*); same set as dub.json `sourcePaths`.
-        immutable zipdDir = buildPath(engineRoot, "vendor/zipd");
-        if (exists(zipdDir)) {
-            foreach (entry; dirEntries(zipdDir, SpanMode.depth)) {
+        if (precollectedGameFiles.length > 0) {
+            args ~= precollectedGameFiles;
+        } else {
+            string[] gameFiles;
+            immutable srcDirPath = buildPath(projRoot, opts.sourceDir);
+            foreach (entry; dirEntries(srcDirPath, SpanMode.depth)) {
                 if (entry.isFile && extension(entry.name) == ".d") {
-                    engineFiles ~= entry.name;
+                    gameFiles ~= entry.name;
                 }
             }
+            gameFiles.sort();
+            args ~= gameFiles;
         }
-        engineFiles.sort();
-        args ~= engineFiles;
-        args ~= buildPath(engineRoot, "source/bindings/box3d/box3d_import.c");
-        args ~= buildPath(engineRoot, "source/bindings/stb_vorbis/stb_vorbis_import.c");
-        args ~= buildPath(engineRoot, "source/bindings/recast/recast_import.c");
+
+        if (engineArchivePath.length > 0) {
+            args ~= engineArchivePath;
+        } else {
+            args ~= collectEngineSources(engineRoot);
+        }
 
         immutable spec = specFor(tgt);
         immutable libsDir = buildPath(engineRoot, "libs", spec.libsSubdir);
@@ -675,6 +706,21 @@ struct ExportPipeline {
         }
 
         return args;
+    }
+
+    /// Collect source files and compiler flags for an external game project static build.
+    static string[] buildProjectCompileArgs(
+        const ref BuildExportOptions opts,
+        string compilerBin,
+        string projRoot,
+        string engineRoot,
+        string objDir,
+        string destBin,
+        string pakStageDir = ""
+    ) @trusted {
+        return buildProjectCompileArgsImpl(
+            opts, compilerBin, projRoot, engineRoot, objDir, destBin,
+            pakStageDir, false, "");
     }
 
     /// Construct the compiler / dub command line for native targets.
@@ -942,7 +988,7 @@ struct ExportPipeline {
     }
 
     static bool packageOutputArchive(ExportTarget target, string outputDir,
-                                     out string outLog) @trusted {
+                                     out string outLog, bool fastCompress = false) @trusted {
         auto parent = dirName(outputDir);
         auto base = baseName(outputDir);
         immutable archivePath = (target == ExportTarget.linuxX86_64 || target == ExportTarget.linuxArm64)
@@ -955,9 +1001,17 @@ struct ExportPipeline {
 
         string cmd;
         if (target == ExportTarget.linuxX86_64 || target == ExportTarget.linuxArm64) {
-            cmd = format("tar -czf \"%s\" -C \"%s\" \"%s\"", archivePath, parent, base);
+            immutable bool hasPigz = findExecutableOnPath("pigz").length > 0;
+            if (hasPigz) {
+                immutable string pigzCmd = fastCompress ? "pigz -1" : "pigz";
+                cmd = format("tar -I \"%s\" -cf \"%s\" -C \"%s\" \"%s\"", pigzCmd, archivePath, parent, base);
+            } else {
+                immutable string envPrefix = fastCompress ? "GZIP=-1 " : "";
+                cmd = format("%star -czf \"%s\" -C \"%s\" \"%s\"", envPrefix, archivePath, parent, base);
+            }
         } else {
-            cmd = format("cd \"%s\" && zip -qr \"%s.zip\" \"%s\"", parent, base, base);
+            immutable string zipFlags = fastCompress ? "-1 -qr" : "-qr";
+            cmd = format("cd \"%s\" && zip %s \"%s.zip\" \"%s\"", parent, zipFlags, base, base);
         }
 
         auto res = executeShell(cmd);
@@ -965,15 +1019,40 @@ struct ExportPipeline {
         return res.status == 0;
     }
 
+    private static void copyDirectoryParallel(string srcDir, string dstDir) @trusted {
+        if (!exists(srcDir)) return;
+        struct CopyPair {
+            string src;
+            string dst;
+        }
+        immutable string absSrc = absolutePath(srcDir);
+        CopyPair[] pairs;
+        bool[string] createdDirs;
+        foreach (entry; dirEntries(absSrc, SpanMode.depth)) {
+            if (!entry.isFile) continue;
+            auto rel = relativePath(entry.name, absSrc);
+            auto dst = buildPath(dstDir, rel);
+            auto p = dirName(dst);
+            if ((p in createdDirs) is null) {
+                mkdirRecurse(p);
+                createdDirs[p] = true;
+            }
+            pairs ~= CopyPair(entry.name, dst);
+        }
+        if (pairs.length >= 16) {
+            foreach (i; parallel(iota(pairs.length), 1)) {
+                copy(pairs[i].src, pairs[i].dst);
+            }
+        } else {
+            foreach (ref cp; pairs) {
+                copy(cp.src, cp.dst);
+            }
+        }
+    }
+
     private static void copyBundleAssetsAndProject(string assetDestDir, string rootDestDir) @trusted {
         if (exists("assets")) {
-            foreach (entry; dirEntries("assets", SpanMode.depth)) {
-                if (!entry.isFile) continue;
-                string dest = buildPath(assetDestDir, entry.name);
-                auto destParent = dirName(dest);
-                if (!exists(destParent)) mkdirRecurse(destParent);
-                copy(entry.name, dest);
-            }
+            copyDirectoryParallel("assets", buildPath(assetDestDir, "assets"));
         }
         if (exists("project.kdl")) {
             copy("project.kdl", buildPath(rootDestDir, "project.kdl"));
@@ -981,16 +1060,43 @@ struct ExportPipeline {
         writeThirdPartyLicenses(rootDestDir);
     }
 
+    private static bool resolveAppendEmbedMode(
+        const ref BuildExportOptions opts,
+        ExportTarget tgt,
+        const(string)[] gameSources
+    ) @trusted {
+        if (!opts.embedAssetsPak) return false;
+        // Web bundles preload `.data` via emcc; macOS `codesign` requires signed Mach-O segments.
+        if (tgt == ExportTarget.webWasm32 || tgt == ExportTarget.macosArm64
+            || tgt == ExportTarget.macosX86_64 || tgt == ExportTarget.macosUniversal)
+            return false;
+        immutable mode = opts.embedMode.toLower();
+        if (mode == "import") return false;
+        if (mode == "append") return true;
+        foreach (src; gameSources) {
+            try {
+                if (readText(src).canFind("mountSelfAssetPak(")) return true;
+            } catch (Exception) {}
+        }
+        return false;
+    }
+
     private static bool exportExternalProject(
         const ref BuildExportOptions opts,
         ExportTarget tgt,
         ref string outLog
     ) @trusted {
+        ExportTimings timings;
+        timings.begin();
+
         immutable projRoot = absolutePath(opts.projectDir);
         immutable engineRoot = resolveEngineDir(opts.engineDir);
         immutable bool symGc = opts.enableSymGc || opts.useCardBarrier;
         immutable binName = (opts.binaryName.length > 0 ? opts.binaryName : baseName(projRoot))
             ~ specFor(tgt).exeExt;
+        immutable string effectiveCacheDir = opts.enableCache
+            ? (opts.cacheDir.length > 0 ? opts.cacheDir : buildPath(projRoot, "build", ".dawnforge-cache"))
+            : "";
 
         string compilerBin = opts.compiler;
         if (compilerBin.length == 0 || compilerBin == "auto") {
@@ -1032,11 +1138,20 @@ struct ExportPipeline {
             if (pakStageDir.length > 0 && exists(pakStageDir)) rmdirRecurse(pakStageDir);
         }
 
+        immutable srcRoot = buildPath(projRoot, opts.sourceDir);
+        string[] gameSources;
+        foreach (entry; dirEntries(srcRoot, SpanMode.depth)) {
+            if (entry.isFile && extension(entry.name) == ".d") gameSources ~= entry.name;
+        }
+        gameSources.sort();
+
+        immutable bool useAppendEmbed = resolveAppendEmbedMode(opts, tgt, gameSources);
         immutable srcAssets = buildPath(projRoot, opts.assetsDir);
 
         // Release builds read `.ozz` archives only: regenerate every animation cache whose glTF
         // changed since, so the bundle never ships stale animations.
         {
+            auto tOzz = MonoTime.currTime();
             import engine.animation.offline.ozz_cache : refreshOzzCaches;
             string[] animDirs = [srcAssets];
             foreach (extra; opts.extraPakDirs) animDirs ~= buildPath(projRoot, extra);
@@ -1054,10 +1169,12 @@ struct ExportPipeline {
                     outLog ~= format("Regenerated %d stale animation archive(s) in %s\n", cast(int) regenerated.length, dir);
                 }
             }
+            timings.record("ozz_cache", tOzz);
         }
 
+        ubyte[] pakBytes;
         if (opts.protectAssets && exists(srcAssets)) {
-            scope (exit) gcReclaimToOs();
+            auto tCollect = MonoTime.currTime();
             immutable ulong pakKey = opts.assetPakKey != 0 ? opts.assetPakKey : DEFAULT_ASSET_PAK_KEY;
             immutable string prefix = baseName(opts.assetsDir);
             auto pakInputs = collectDirectoryPakInputs(srcAssets, prefix);
@@ -1069,7 +1186,13 @@ struct ExportPipeline {
                 }
                 pakInputs ~= collectDirectoryPakInputs(extraSrc, extra);
             }
-            auto pakBytes = buildAssetPak(pakInputs, pakKey);
+            timings.record("pak_collect", tCollect);
+
+            auto tPak = MonoTime.currTime();
+            pakBytes = buildAssetPakCached(
+                pakInputs, pakKey, effectiveCacheDir, 0x4745_504BU, opts.pakCompressionLevel);
+            timings.record("pak_build", tPak);
+
             PakEntry[] pakEntries;
             if (!parseAssetPakToc(pakBytes, pakKey, pakEntries)) {
                 err("Export: generated asset pak failed TOC verification");
@@ -1091,11 +1214,14 @@ struct ExportPipeline {
             );
             info("Export: %s", sizeSummary);
             outLog ~= sizeSummary ~ "\n";
-            // Streamed world chunks (.gesc / .dfscene) are read through the pak by WorldStreamer.
+
+            // O(1) lookup against the already-decoded TOC entries for streamed world chunks.
+            bool[ulong] tocHashes;
+            foreach (ref e; pakEntries) tocHashes[e.pathHash] = true;
             size_t chunkCount = 0;
             foreach (ref inp; pakInputs) {
                 if (isChunkPakPath(inp.path)) {
-                    if (!pakContains(pakBytes, pakKey, inp.path)) {
+                    if ((pakPathHash(inp.path) in tocHashes) is null) {
                         err("Export: chunk missing from pak: %s", inp.path);
                         return false;
                     }
@@ -1107,36 +1233,39 @@ struct ExportPipeline {
                 outLog ~= format("%d world chunk(s) packed into the asset pak\n", cast(int) chunkCount);
             }
 
+            auto tVerify = MonoTime.currTime();
             string[] sampleNames;
-            foreach (entry; dirEntries(srcAssets, SpanMode.depth)) {
-                if (entry.isFile) sampleNames ~= entry.name;
-            }
+            sampleNames.reserve(pakInputs.length);
+            foreach (ref inp; pakInputs) sampleNames ~= inp.path;
             string pakReport;
-            if (!verifyPakObfuscation(pakBytes, sampleNames, pakReport)) {
+            if (!scanPakObfuscationParallel(pakBytes, sampleNames, pakReport)) {
                 err("Export: %s", pakReport);
                 outLog ~= pakReport ~ "\n";
                 return false;
             }
+            timings.record("pak_verify", tVerify);
             info("Export: %s", pakReport);
             outLog ~= pakReport ~ "\n";
 
             if (opts.embedAssetsPak) {
-                pakStageDir = buildPath(opts.outputDir, ".pak_stage");
-                mkdirRecurse(pakStageDir);
-                write(buildPath(pakStageDir, "assets.pak"), pakBytes);
+                if (!useAppendEmbed) {
+                    pakStageDir = buildPath(opts.outputDir, ".pak_stage");
+                    mkdirRecurse(pakStageDir);
+                    write(buildPath(pakStageDir, "assets.pak"), pakBytes);
+                    pakBytes = null;
+                    gcReclaimToOs();
+                } else {
+                    info("Export: using GEPKTAIL binary-append embed mode");
+                }
             } else {
                 write(buildPath(assetRoot, "assets.pak"), pakBytes);
+                pakBytes = null;
+                gcReclaimToOs();
             }
         } else if (!opts.protectAssets && exists(srcAssets)) {
-            immutable dstAssets = buildPath(assetRoot, baseName(opts.assetsDir));
-            foreach (entry; dirEntries(srcAssets, SpanMode.depth)) {
-                if (!entry.isFile) continue;
-                auto rel = relativePath(entry.name, srcAssets);
-                auto dst = buildPath(dstAssets, rel);
-                auto p = dirName(dst);
-                if (!exists(p)) mkdirRecurse(p);
-                copy(entry.name, dst);
-            }
+            auto tCopy = MonoTime.currTime();
+            copyDirectoryParallel(srcAssets, buildPath(assetRoot, baseName(opts.assetsDir)));
+            timings.record("assets_copy", tCopy);
         }
 
         if (isWeb) {
@@ -1145,37 +1274,70 @@ struct ExportPipeline {
             if (exists(buildPath(projRoot, "project.kdl"))) {
                 copy(buildPath(projRoot, "project.kdl"), buildPath(assetRoot, "project.kdl"));
             }
-            immutable srcRoot = buildPath(projRoot, opts.sourceDir);
-            string[] gameSources;
-            foreach (entry; dirEntries(srcRoot, SpanMode.depth)) {
-                if (entry.isFile && extension(entry.name) == ".d") gameSources ~= entry.name;
-            }
-            gameSources.sort();
+            auto tWeb = MonoTime.currTime();
             if (!buildWebBundle(webOpts, engineRoot, [srcRoot], gameSources, assetRoot,
                     pakStageDir, outLog)) {
                 return false;
             }
+            timings.record("web_build", tWeb);
             // Never archive the scratch directories.
             foreach (dir; [assetRoot, objDir, pakStageDir]) {
                 if (dir.length > 0 && exists(dir)) rmdirRecurse(dir);
             }
-            return finishWebExport(webOpts, outLog);
+            immutable bool ok = finishWebExport(webOpts, outLog);
+            immutable string summary = timings.summary();
+            info("Export: %s", summary);
+            outLog ~= summary ~ "\n";
+            return ok;
+        }
+
+        string engineArchivePath;
+        if (opts.enableCache) {
+            auto tEng = MonoTime.currTime();
+            EngineArchiveRequest archReq;
+            archReq.target = tgt;
+            archReq.compilerBin = compilerBin;
+            archReq.engineRoot = engineRoot;
+            archReq.cacheDir = effectiveCacheDir;
+            archReq.release = opts.release;
+            archReq.symGc = symGc;
+            archReq.extraVersions = opts.extraVersions;
+            archReq.engineFiles = collectEngineSources(engineRoot);
+            auto archRes = buildOrReuseEngineArchive(archReq);
+            if (archRes.ok) {
+                engineArchivePath = archRes.archivePath;
+                info("Export: engine archive %s (%s)",
+                    archRes.cacheHit ? "cache HIT" : "built", engineArchivePath);
+            }
+            timings.record(archRes.cacheHit ? "engine_lib(hit)" : "engine_lib", tEng);
         }
 
         immutable destBin = buildPath(opts.outputDir, binName);
-        auto compileArgs = buildProjectCompileArgs(
-            opts, compilerBin, projRoot, engineRoot, objDir, destBin, pakStageDir);
+        immutable bool emitProtectedVer = opts.embedAssetsPak && useAppendEmbed;
+        auto compileArgs = buildProjectCompileArgsImpl(
+            opts, compilerBin, projRoot, engineRoot, objDir, destBin,
+            pakStageDir, emitProtectedVer, engineArchivePath, gameSources);
 
         immutable rspPath = buildPath(objDir, "compile.rsp");
         write(rspPath, compileArgs.join("\n") ~ "\n");
 
+        auto tComp = MonoTime.currTime();
         immutable cmd = format("\"%s\" @\"%s\"", compilerBin, rspPath);
         info("Export: compiling external project with %s...", compilerBin);
         auto res = executeShell(cmd);
+        timings.record("compile_link", tComp);
         outLog ~= res.output;
         if (res.status != 0) {
             err("Export: compilation failed (%d):\n%s", res.status, res.output);
             return false;
+        }
+
+        if (opts.embedAssetsPak && useAppendEmbed && pakBytes.length > 0) {
+            auto tEmbed = MonoTime.currTime();
+            appendAssetPakToBinary(destBin, pakBytes);
+            pakBytes = null;
+            gcReclaimToOs();
+            timings.record("embed_append", tEmbed);
         }
 
         if (exists(destBin)) {
@@ -1191,22 +1353,29 @@ struct ExportPipeline {
         }
 
         if (opts.verifyStatic && opts.useStaticDeps && tgt == ExportTarget.linuxX86_64) {
+            auto tStat = MonoTime.currTime();
             string verifyReport;
             if (!verifyStaticBinary(destBin, verifyReport)) {
                 err("Export: static verification failed: %s", verifyReport);
                 outLog ~= "Static verification failed: " ~ verifyReport ~ "\n";
                 return false;
             }
+            timings.record("verify_static", tStat);
             info("Export: %s", verifyReport);
             outLog ~= verifyReport ~ "\n";
         }
 
         if (opts.packageArchive) {
-            if (!packageOutputArchive(tgt, opts.outputDir, outLog)) {
+            auto tArch = MonoTime.currTime();
+            if (!packageOutputArchive(tgt, opts.outputDir, outLog, opts.protectAssets)) {
                 warn("Export: archive packaging failed (unarchived bundle remains valid)");
             }
+            timings.record("archive", tArch);
         }
 
+        immutable string summary = timings.summary();
+        info("Export: %s", summary);
+        outLog ~= summary ~ "\n";
         info("Export: successfully packaged %s release in %s", exportTargetId(tgt), opts.outputDir);
         return true;
     }
@@ -1346,6 +1515,10 @@ struct ExportPipeline {
         dst.extraPakDirs = src.extraPakDirs.dup;
         dst.assetPakKey    = src.assetPakKey;
         dst.verifyStatic   = src.verifyStatic;
+        dst.cacheDir       = src.cacheDir;
+        dst.enableCache    = src.enableCache;
+        dst.pakCompressionLevel = src.pakCompressionLevel;
+        dst.embedMode      = src.embedMode;
         return dst;
     }
 

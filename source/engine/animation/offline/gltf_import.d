@@ -70,21 +70,13 @@ bool importGltfAnimations(string path, const AnimImportSettings settings, string
     return true;
 }
 
-/// True if the `.gltf`/`.glb` at `path` declares at least one animation, i.e. has content for
-/// `importGltfAnimations`. False on any read or parse error.
+/// True if the `.gltf`/`.glb` at `path` declares at least one animation. Reads only the GLB JSON
+/// chunk (skipping the binary geometry/texture chunk) and pre-filters before invoking `parseJSON`.
 bool gltfHasAnimations(string path) @trusted nothrow {
-    import std.file : read;
+    import std.algorithm.searching : canFind;
     try {
-        auto bytes = cast(const(ubyte)[]) read(path);
-        string json;
-        if (bytes.length >= 12 && readU32le(bytes, 0) == GLB_MAGIC) {
-            if (bytes.length < 20 || readU32le(bytes, 16) != GLB_CHUNK_JSON) return false;
-            immutable len = readU32le(bytes, 12);
-            if (20 + cast(size_t) len > bytes.length) return false;
-            json = cast(string) bytes[20 .. 20 + len].idup;
-        } else {
-            json = cast(string) bytes.idup;
-        }
+        immutable json = readGltfJsonOnly(path);
+        if (json.length == 0 || !json.canFind("\"animations\"")) return false;
         auto root = parseJSON(json);
         if (root.type != JSONType.object) return false;
         if (auto a = "animations" in root.object) return a.type == JSONType.array && a.array.length > 0;

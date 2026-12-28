@@ -56,8 +56,12 @@ private void printUsage() {
     writeln("  --assets=<dir>       Assets directory relative to --project (default: assets)");
     writeln("  --protect-assets     Pack assets into encrypted GEPK v2 container");
     writeln("  --embed-pak          Embed encrypted assets.pak inside executable (sets ProtectedAssets)");
+    writeln("  --embed-mode=<mode>  auto | append (GEPKTAIL) | import (-J) (default: auto)");
     writeln("  --pak-dir=<dir>      Extra project directory (e.g. streamed chunks) packed into the pak; repeatable");
     writeln("  --pak-key=<hex>      64-bit hex encryption key for GEPK asset container");
+    writeln("  --pak-level=<0..9>   Zstd compression level for GEPK v2 packing (default: 3)");
+    writeln("  --cache-dir=<dir>    Cache directory for Zstd entries & engine archive");
+    writeln("  --no-cache           Disable incremental pak and engine archive caches");
     writeln("  --version=<id>       Extra D version identifier (repeatable)");
     writeln("  --link-flag=<flag>   Extra emcc link flag, web only (repeatable)");
     writeln("  --no-verify          Skip post-build static ELF DT_NEEDED / ldd verification");
@@ -100,6 +104,24 @@ void main(string[] args) {
             opts.embedAssetsPak = true;
         } else if (arg == "--no-verify") {
             opts.verifyStatic = false;
+        } else if (arg == "--no-cache") {
+            opts.enableCache = false;
+        } else if (arg.length > 13 && arg[0 .. 13] == "--embed-mode=") {
+            immutable mode = arg[13 .. $];
+            if (mode != "auto" && mode != "append" && mode != "import") {
+                writeErr("Error: invalid --embed-mode '%s' (expected auto, append, or import)", mode);
+                () @trusted { exit(2); }();
+            }
+            opts.embedMode = mode;
+        } else if (arg.length > 12 && arg[0 .. 12] == "--cache-dir=") {
+            opts.cacheDir = arg[12 .. $];
+        } else if (arg.length > 12 && arg[0 .. 12] == "--pak-level=") {
+            try {
+                opts.pakCompressionLevel = to!int(arg[12 .. $]);
+            } catch (Exception) {
+                writeErr("Error: invalid --pak-level '%s'", arg[12 .. $]);
+                () @trusted { exit(2); }();
+            }
         } else if (arg == "--symgc") {
             opts.enableSymGc = true;
             opts.useCardBarrier = true;

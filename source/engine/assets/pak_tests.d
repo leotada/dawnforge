@@ -262,3 +262,98 @@ unittest {
     const prefab = loadPrefabFile("Assets/prefabs/crate.dfscene");
     assert(prefab.meta.name == "PakOnly" && prefab.entities.length == 1);
 }
+
+@("pak: 64-bit pakCrypt parity, parallel build determinism, and GEPKTAIL self-embed round-trip")
+unittest {
+    import std.file : read;
+
+    scope (exit) unmountAssetPak();
+
+    // Verify 64-bit pakCrypt matches reference byte-by-byte SplitMix64 XOR for odd lengths
+    foreach (len; [size_t(0), 1, 7, 8, 9, 15, 16, 23, 64, 131]) {
+        auto actual = new ubyte[len];
+        auto expect = new ubyte[len];
+        foreach (i; 0 .. len) {
+            actual[i] = cast(ubyte)(i * 37 + 13);
+            expect[i] = actual[i];
+        }
+        immutable ulong key = 0x1122_3344_5566_7788UL;
+        immutable ulong h = 0x99AA_BBCC_DDEE_FF00UL;
+        immutable ulong salt = 0x0123_4567_89AB_CDEFUL;
+        pakCrypt(actual, key, h, salt);
+
+        ulong state = key ^ h ^ salt ^ 0xA076_1D64_78BD_642FUL;
+        size_t i = 0;
+        while (i < len) {
+            state += 0x9E37_79B9_7F4A_7C15UL;
+            ulong z = state;
+            z = (z ^ (z >> 30)) * 0xBF58_476D_1CE4_E5B9UL;
+            z = (z ^ (z >> 27)) * 0x94D0_49BB_1331_11EBUL;
+            ulong ks = z ^ (z >> 31);
+            foreach (b; 0 .. 8) {
+                if (i >= len) break;
+                expect[i] ^= cast(ubyte)((ks >> (b * 8)) & 0xFF);
+                i++;
+            }
+        }
+        assert(actual == expect);
+    }
+
+    // Parallel build + cache round-trip + determinism
+    PakInput[] inputs;
+    foreach (idx; 0 .. 12) {
+        auto buf = new ubyte[32 * 1024 + idx * 1009];
+        foreach (j, ref b; buf) b = cast(ubyte)((j * 5 + idx * 11) % 29);
+        import std.conv : to;
+        inputs ~= PakInput("Assets/item_" ~ idx.to!string ~ ".bin", buf);
+    }
+    immutable ulong key = 0xCAFE_1234_5678_9AB0UL;
+    immutable string cacheDir = "build/test_pak_self_cache";
+    if (exists(cacheDir)) rmdirRecurse(cacheDir);
+    scope (exit) { if (exists(cacheDir)) rmdirRecurse(cacheDir); }
+
+    auto pakCold = buildAssetPakCached(inputs, key, cacheDir);
+    auto pakWarm = buildAssetPakCached(inputs, key, cacheDir);
+    auto pakNoCache = buildAssetPak(inputs, key);
+    assert(pakCold == pakWarm);
+    assert(pakCold == pakNoCache);
+
+    // GEPKTAIL append + mmap mount + GC & @nogc reads + wrong-key/corrupt rejection
+    immutable string fakeBin = "build/test_pak_self_bin";
+    write(fakeBin, cast(const(ubyte)[]) "FAKE_ELF_HEADER_BYTES_0123456789");
+    scope (exit) {
+        import std.file : remove;
+        if (exists(fakeBin)) remove(fakeBin);
+    }
+
+    appendAssetPakToBinary(fakeBin, pakCold);
+    ulong off = 0, len = 0;
+    assert(readAppendedAssetPakInfo(fakeBin, off, len));
+    assert(off == 32 && len == pakCold.length);
+
+    assert(!mountAssetPakFromBinary(fakeBin, key ^ 1UL, false));
+    assert(mountAssetPakFromBinary(fakeBin, key, false));
+    assert(isAssetPakMounted());
+
+    ubyte[] extracted;
+    assert(readAssetBytes("Assets/item_5.bin", extracted));
+    assert(extracted == inputs[5].data);
+
+    () @trusted {
+        ubyte* ptr = null;
+        size_t outLen = 0;
+        assert(readMountedAssetNoGc("Assets/item_0.bin", ptr, outLen) == PakReadResult.found);
+        scope (exit) if (ptr !is null) free(ptr);
+        assert(outLen == inputs[0].data.length && ptr[0 .. outLen] == inputs[0].data);
+    }();
+
+    unmountAssetPak();
+    assert(!isAssetPakMounted());
+
+    // Corrupt trailer magic must be rejected cleanly
+    auto rawBin = () @trusted { return cast(ubyte[]) read(fakeBin); }();
+    rawBin[$ - 1] ^= 0xFF;
+    write(fakeBin, rawBin);
+    assert(!readAppendedAssetPakInfo(fakeBin, off, len));
+    assert(!mountAssetPakFromBinary(fakeBin, key, false));
+}

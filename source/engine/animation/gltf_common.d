@@ -64,6 +64,29 @@ bool isDataUri(string uri) pure nothrow @nogc {
     return uri.length >= 5 && uri[0 .. 5] == "data:";
 }
 
+/// Reads only the JSON text of a `.gltf` or `.glb` file, skipping the GLB binary chunk.
+/// Returns null if the file is too small or its GLB JSON header is invalid.
+string readGltfJsonOnly(string path) @trusted {
+    import std.stdio : File, SEEK_SET;
+    auto f = File(path, "rb");
+    immutable ulong fileSize = cast(ulong) f.size();
+    if (fileSize < 2) return null;
+    ubyte[20] hdr;
+    auto got = f.rawRead(hdr[]);
+    if (got.length >= 20 && readU32le(got, 0) == GLB_MAGIC) {
+        if (readU32le(got, 16) != GLB_CHUNK_JSON) return null;
+        immutable size_t len = readU32le(got, 12);
+        if (20UL + len > fileSize) return null;
+        auto jbuf = new ubyte[len];
+        if (f.rawRead(jbuf).length != len) return null;
+        return cast(string) jbuf;
+    }
+    f.seek(0, SEEK_SET);
+    auto full = new ubyte[cast(size_t) fileSize];
+    if (f.rawRead(full).length != full.length) return null;
+    return cast(string) full;
+}
+
 ubyte[] decodeDataUri(string uri) @trusted {
     import std.base64 : Base64;
     import std.string : indexOf;
