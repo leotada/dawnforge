@@ -28,10 +28,13 @@ struct SkyInputs {
     midHeight: f32,
 };
 
-fn skyHash21(p: vec2<f32>) -> f32 {
-    var p3 = fract(vec3<f32>(p.x, p.y, p.x) * 0.1031);
-    p3 += dot(p3, p3.yzx + 33.33);
-    return fract((p3.x + p3.y) * p3.z);
+/// Integer lattice hash in [0, 1); avoids float `fract()` seams across cell edges.
+fn skyHash21i(cell: vec2<i32>) -> f32 {
+    var h = bitcast<u32>(cell.x) * 0x27d4eb2du ^ bitcast<u32>(cell.y) * 0x165667b1u;
+    h = (h ^ (h >> 15u)) * 0x2c1b3c6du;
+    h = (h ^ (h >> 12u)) * 0x297a2d39u;
+    h = h ^ (h >> 15u);
+    return f32(h & 0x00ffffffu) * (1.0 / 16777216.0);
 }
 
 fn skyHash31(p: vec3<f32>) -> f32 {
@@ -81,10 +84,11 @@ fn skyStars(d: vec3<f32>, pixelAngle: f32) -> f32 {
 
 fn skyNoise2(p: vec2<f32>) -> f32 {
     let i = floor(p);
-    let f = fract(p);
-    let u = f * f * (3.0 - 2.0 * f);
-    return mix(mix(skyHash21(i), skyHash21(i + vec2<f32>(1.0, 0.0)), u.x),
-               mix(skyHash21(i + vec2<f32>(0.0, 1.0)), skyHash21(i + vec2<f32>(1.0, 1.0)), u.x), u.y);
+    let f = p - i;
+    let u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+    let ci = vec2<i32>(i);
+    return mix(mix(skyHash21i(ci), skyHash21i(ci + vec2<i32>(1, 0)), u.x),
+               mix(skyHash21i(ci + vec2<i32>(0, 1)), skyHash21i(ci + vec2<i32>(1, 1)), u.x), u.y);
 }
 
 fn skyFbm2(pInit: vec2<f32>) -> f32 {

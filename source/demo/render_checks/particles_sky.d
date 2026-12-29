@@ -391,13 +391,24 @@ bool checkClouds(ref App app) {
         if (r > 185 && g > 185 && b > 185 && (cast(int) b - cast(int) r) < 42) whiteCloudPx++;
         if (b > r + 45) blueSkyPx++;
     }
+    uint maxCloudJump = 0;
+    immutable skyBandH = fairShot.h * 2 / 5; // above horizon foreshortening
+    foreach (y; 0 .. skyBandH) foreach (x; 0 .. fairShot.w - 1) {
+        foreach (c; 0 .. 3) {
+            immutable dx = abs(cast(int) fairShot.at(x + 1, y, c) - cast(int) fairShot.at(x, y, c));
+            immutable dy = abs(cast(int) fairShot.at(x, y + 1, c) - cast(int) fairShot.at(x, y, c));
+            if (cast(uint) dx > maxCloudJump) maxCloudJump = cast(uint) dx;
+            if (cast(uint) dy > maxCloudJump) maxCloudJump = cast(uint) dy;
+        }
+    }
     immutable fairStd = lumaSpread(fairShot);
     immutable overStd = lumaSpread(overcastShot);
     immutable clearStd = lumaSpread(clearShot);
-    writefln("  clearStd %.1f, fairStd %.1f (cloud %s, blue %s), overStd %.1f",
-        clearStd, fairStd, whiteCloudPx, blueSkyPx, overStd);
+    writefln("  clearStd %.1f, fairStd %.1f (cloud %s, blue %s, maxJump %s), overStd %.1f",
+        clearStd, fairStd, whiteCloudPx, blueSkyPx, maxCloudJump, overStd);
     bool ok = expect(whiteCloudPx >= 500, "fair weather shows bright clouds");
     ok &= expect(blueSkyPx >= 500, "fair weather keeps clear blue sky");
     ok &= expect(overStd >= 8.0f, "overcast sky has internal cloud relief");
+    ok &= expect(maxCloudJump <= 45, "upper-sky clouds have no sharp seam");
     return ok;
 }
