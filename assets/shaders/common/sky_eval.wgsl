@@ -139,13 +139,13 @@ fn skyCirrusFbm(pInit: vec2<f32>) -> f32 {
 fn skyCloudShape(uv: vec2<f32>, coverage: f32, time: f32) -> vec2<f32> {
     let drift1 = vec2<f32>(time * 0.012, time * 0.005);
     let drift2 = vec2<f32>(time * 0.008, -time * 0.004);
-    let base = skyCloudFbm4(uv * 0.62 + drift1);
-    let macroShape = clamp((base - 0.30) / 0.36, 0.0, 1.0);
-    let detail = skyCloudFbm4(uv * 1.65 - drift2);
-    let erode = mix(0.32, 0.16, coverage);
+    let base = skyCloudFbm4(uv * 1.35 + drift1);
+    let macroShape = clamp((base - 0.31) / 0.35, 0.0, 1.0);
+    let detail = skyCloudFbm4(uv * 3.40 - drift2);
+    let erode = mix(0.30, 0.16, coverage);
     let shape = macroShape - (1.0 - detail) * erode;
-    let thresh = mix(0.72, 0.06, pow(coverage, 0.72));
-    let soft = mix(0.11, 0.24, coverage);
+    let thresh = mix(0.74, 0.06, pow(coverage, 1.15));
+    let soft = mix(0.08, 0.24, coverage);
     let density = smoothstep(thresh, thresh + soft, shape);
     let thickness = clamp((shape - thresh) / max(1.0 - thresh, 0.18), 0.0, 1.0);
     return vec2<f32>(density, thickness);
@@ -207,10 +207,10 @@ fn evalSkyBase(dirIn: vec3<f32>, s: SkyInputs) -> SkyBase {
         sky = mix(horC, ground, smoothstep(0.0, 0.30, -d.y));
     }
 
-    // Overcast skies flatten toward grey.
+    // Overcast skies flatten toward grey; keep blue vivid in fair weather and sunshowers.
     let cov = clamp(s.cloudCoverage, 0.0, 1.0);
     let lum = dot(sky, vec3<f32>(0.2126, 0.7152, 0.0722));
-    sky = mix(sky, vec3<f32>(lum) * 0.85, cov * 0.65);
+    sky = mix(sky, vec3<f32>(lum) * 0.85, smoothstep(0.35, 0.95, cov) * 0.68);
 
     // Mie scatter toward the sun azimuth (strongest at dusk).
     let sunCos = max(dot(d, sunDir), 0.0);
@@ -229,9 +229,9 @@ fn evalSkyBase(dirIn: vec3<f32>, s: SkyInputs) -> SkyBase {
 
         let cirrusMask = (1.0 - smoothstep(0.50, 0.78, cov)) * smoothstep(0.06, 0.18, cov) * smoothstep(0.02, 0.14, d.y);
         if (cirrusMask > 0.001) {
-            let cirrusUv = skyCloudProj(d, 1.8) * vec2<f32>(0.55, 1.45) + vec2<f32>(s.time * 0.006, -s.time * 0.003);
+            let cirrusUv = skyCloudProj(d, 1.8) * vec2<f32>(1.05, 2.60) + vec2<f32>(s.time * 0.008, -s.time * 0.004);
             let cn = skyCirrusFbm(cirrusUv);
-            cirrus = smoothstep(0.52, 0.80, cn) * cirrusMask * 0.32;
+            cirrus = smoothstep(0.56, 0.82, cn) * cirrusMask * 0.18;
         }
     }
     let totalOcc = clamp(clouds + cirrus * 0.45, 0.0, 1.0);
@@ -258,7 +258,7 @@ fn evalSkyBase(dirIn: vec3<f32>, s: SkyInputs) -> SkyBase {
     // Cumulus / stratocumulus with 1-tap directional sun shadowing and forward-scatter silver lining.
     if (clouds > 0.001) {
         let sunHoriz = normalize(vec2<f32>(sunDir.x, sunDir.z) + vec2<f32>(1e-4, 0.0));
-        let cSun = skyCloudShape(cloudUv + sunHoriz * mix(0.24, 0.38, cov), cov, s.time);
+        let cSun = skyCloudShape(cloudUv + sunHoriz * mix(0.12, 0.24, cov), cov, s.time);
         let shadowTau = max(cSun.y - 0.08, 0.0) * mix(1.35, 2.35, cov) + cMain.y * mix(0.25, 0.65, cov);
         let lightEnergy = exp(-shadowTau);
         let silver = (pow(sunCos, 8.0) * 0.55 + pow(sunCos, 32.0) * 0.75) * (1.0 - cov * 0.50) * (1.0 - cMain.y * 0.55);
