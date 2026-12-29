@@ -33,8 +33,10 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     var inputs = frameSkyInputs();
     inputs.pixelAngle = 0.5 * (length(dpdx(dir)) + length(dpdy(dir)));
     var col = evalSky(dir, inputs);
-    // Fog along the ray up to the far plane (height falloff keeps the zenith clear).
-    let f = fogAmount(frame.cameraPos + dir * frame.cameraFar) * clamp(frame.skyMid.w, 0.0, 1.0);
+    // Fog along the ray up to the far plane; keep the horizon seam exact at
+    // dir.y <= 0.03 while letting the upper sky and clouds read cleanly.
+    let skyFogFade = 1.0 - smoothstep(0.03, 0.18, dir.y);
+    let f = fogAmount(frame.cameraPos + dir * frame.cameraFar) * clamp(frame.skyMid.w, 0.0, 1.0) * skyFogFade;
     col = mix(col, fogColorFor(dir), f);
     return vec4<f32>(col, 1.0);
 }

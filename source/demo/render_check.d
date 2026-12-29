@@ -47,6 +47,7 @@ private immutable Check[] checks = [
     Check("bc", &checkBc),
     Check("thin", &checkThin),
     Check("stars", &checkStars),
+    Check("clouds", &checkClouds),
     Check("antitile", &checkAntiTiling),
     Check("shadowbatch", &checkShadowBatch),
     Check("backfaces", &checkClosedBackFaces),

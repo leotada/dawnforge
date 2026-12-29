@@ -100,17 +100,65 @@ fn skyFbm2(pInit: vec2<f32>) -> f32 {
     return sum;
 }
 
-/// Cloud density in [0, 1] along `d` (0 below the horizon).
+/// Curved-earth cloud shell projection: gives natural horizon foreshortening
+/// without shooting UVs to infinity at low elevation angles.
+fn skyCloudProj(d: vec3<f32>, cloudH: f32) -> vec2<f32> {
+    let earthR = 16.0;
+    let sinE = max(d.y, 0.0);
+    let shellDist = sqrt(earthR * earthR * sinE * sinE + 2.0 * earthR * cloudH + cloudH * cloudH) - earthR * sinE;
+    return d.xz * shellDist;
+}
+
+/// 4-octave FBM normalized roughly to [0, 1] for billowing cumulus islands.
+fn skyCloudFbm4(pInit: vec2<f32>) -> f32 {
+    var p = pInit;
+    var sum = 0.0;
+    var amp = 0.54;
+    let rot = mat2x2<f32>(0.80, -0.60, 0.60, 0.80);
+    for (var i = 0; i < 4; i++) {
+        sum += amp * skyNoise2(p);
+        p = rot * p * 2.07 + vec2<f32>(17.3, 9.7);
+        amp *= 0.48;
+    }
+    return sum;
+}
+
+/// Lightweight 2-octave FBM for stretched high-altitude cirrus wisps.
+fn skyCirrusFbm(pInit: vec2<f32>) -> f32 {
+    var p = pInit;
+    let rot = mat2x2<f32>(0.80, -0.60, 0.60, 0.80);
+    let n0 = skyNoise2(p);
+    p = rot * p * 2.15 + vec2<f32>(11.2, 5.4);
+    let n1 = skyNoise2(p);
+    return n0 * 0.65 + n1 * 0.35;
+}
+
+/// Cumulus / stratocumulus shape at projected cloud-plane coordinate `uv`.
+/// Returns vec2(density, thickness) in [0, 1]; `thickness` preserves internal
+/// relief even at high overcast/storm coverage.
+fn skyCloudShape(uv: vec2<f32>, coverage: f32, time: f32) -> vec2<f32> {
+    let drift1 = vec2<f32>(time * 0.012, time * 0.005);
+    let drift2 = vec2<f32>(time * 0.008, -time * 0.004);
+    let base = skyCloudFbm4(uv * 0.62 + drift1);
+    let macroShape = clamp((base - 0.30) / 0.36, 0.0, 1.0);
+    let detail = skyCloudFbm4(uv * 1.65 - drift2);
+    let erode = mix(0.32, 0.16, coverage);
+    let shape = macroShape - (1.0 - detail) * erode;
+    let thresh = mix(0.72, 0.06, pow(coverage, 0.72));
+    let soft = mix(0.11, 0.24, coverage);
+    let density = smoothstep(thresh, thresh + soft, shape);
+    let thickness = clamp((shape - thresh) / max(1.0 - thresh, 0.18), 0.0, 1.0);
+    return vec2<f32>(density, thickness);
+}
+
+/// Cloud density in [0, 1] along `d` (0 below the horizon or when coverage is 0).
 fn skyCloudDensity(d: vec3<f32>, coverage: f32, time: f32) -> f32 {
-    if (d.y <= 0.005) {
+    if (d.y <= 0.005 || coverage <= 0.005) {
         return 0.0;
     }
-    let proj = d.xz / (d.y + 0.14);
-    let uv = proj * 0.48 + vec2<f32>(time * 0.014, time * 0.006);
-    let n = skyFbm2(uv) * 0.72 + skyFbm2(uv * 2.3 - vec2<f32>(time * 0.011, 4.2)) * 0.28;
-    let lo = mix(0.62, 0.18, coverage);
-    let hi = mix(0.86, 0.48, coverage);
-    return smoothstep(lo, hi, n) * smoothstep(0.01, 0.20, d.y);
+    let uv = skyCloudProj(d, 1.0);
+    let horizonFade = smoothstep(0.015, 0.11, d.y);
+    return skyCloudShape(uv, coverage, time).x * horizonFade;
 }
 
 /// Sky radiance without the sun corona/disc (unexposed), plus the cloud
@@ -169,28 +217,64 @@ fn evalSkyBase(dirIn: vec3<f32>, s: SkyInputs) -> SkyBase {
     let scatter = pow(sunCos, 6.0) * (0.28 + 0.72 * horizBand);
     sky += s.sunColor * scatter * mix(0.22, 0.65, tDusk * (1.0 - tDay)) * (1.0 - cov * 0.7);
 
-    // Stars and moon behind the clouds.
-    let clouds = skyCloudDensity(d, cov, s.time);
-    let clearSky = 1.0 - clouds;
+    // Two-layer procedural clouds (high cirrus + directionally lit cumulus/stratocumulus).
+    var clouds = 0.0;
+    var cirrus = 0.0;
+    var cMain = vec2<f32>(0.0, 0.0);
+    var cloudUv = vec2<f32>(0.0, 0.0);
+    if (d.y > 0.005 && cov > 0.005) {
+        cloudUv = skyCloudProj(d, 1.0);
+        cMain = skyCloudShape(cloudUv, cov, s.time);
+        clouds = cMain.x * smoothstep(0.015, 0.11, d.y);
+
+        let cirrusMask = (1.0 - smoothstep(0.50, 0.78, cov)) * smoothstep(0.06, 0.18, cov) * smoothstep(0.02, 0.14, d.y);
+        if (cirrusMask > 0.001) {
+            let cirrusUv = skyCloudProj(d, 1.8) * vec2<f32>(0.55, 1.45) + vec2<f32>(s.time * 0.006, -s.time * 0.003);
+            let cn = skyCirrusFbm(cirrusUv);
+            cirrus = smoothstep(0.52, 0.80, cn) * cirrusMask * 0.32;
+        }
+    }
+    let totalOcc = clamp(clouds + cirrus * 0.45, 0.0, 1.0);
+    let clearSky = 1.0 - totalOcc;
     if (s.starIntensity > 0.0 && d.y > 0.0) {
         let star = skyStars(d, s.pixelAngle);
         sky += vec3<f32>(0.9, 0.95, 1.0) * star * s.starIntensity * clearSky * smoothstep(0.0, 0.15, d.y);
     }
+    let moonDirN = normalize(s.moonDir);
+    let moonCos = max(dot(d, moonDirN), 0.0);
     if (s.moonIntensity > 0.0) {
-        let moonCos = max(dot(d, normalize(s.moonDir)), 0.0);
         let disc = smoothstep(0.99950, 0.99975, moonCos);
         let glow = pow(moonCos, 200.0) * 0.15;
-        sky += vec3<f32>(0.85, 0.9, 1.0) * (disc * 2.5 + glow) * s.moonIntensity * mix(1.0, 0.25, clouds);
+        sky += vec3<f32>(0.85, 0.9, 1.0) * (disc * 2.5 + glow) * s.moonIntensity * mix(1.0, 0.20, totalOcc);
     }
 
-    // Clouds lit by the sun by day, faint grey by night.
-    if (clouds > 0.0) {
-        let dayCloud = mix(vec3<f32>(0.80, 0.85, 0.92), s.sunColor * 1.3 + vec3<f32>(0.30),
-                           0.30 + 0.70 * pow(sunCos, 3.0));
-        let overcastCloud = vec3<f32>(0.55, 0.58, 0.62);
-        var cloudCol = mix(dayCloud, overcastCloud, cov) * mix(0.03, 1.0, tDay);
-        cloudCol = mix(cloudCol, duskH * 0.9, tDusk * (1.0 - tDay) * 0.6);
-        sky = mix(sky, cloudCol, clouds * 0.85);
+    // Soft high-altitude cirrus streaks behind the cumulus deck.
+    if (cirrus > 0.001) {
+        var cirrusCol = mix(vec3<f32>(0.88, 0.92, 0.98), s.sunColor * 1.15 + vec3<f32>(0.22), 0.50) * mix(0.04, 1.0, tDay);
+        cirrusCol = mix(cirrusCol, duskH * 0.95, tDusk * (1.0 - tDay) * 0.65);
+        sky = mix(sky, cirrusCol, cirrus);
+    }
+
+    // Cumulus / stratocumulus with 1-tap directional sun shadowing and forward-scatter silver lining.
+    if (clouds > 0.001) {
+        let sunHoriz = normalize(vec2<f32>(sunDir.x, sunDir.z) + vec2<f32>(1e-4, 0.0));
+        let cSun = skyCloudShape(cloudUv + sunHoriz * mix(0.24, 0.38, cov), cov, s.time);
+        let shadowTau = max(cSun.y - 0.08, 0.0) * mix(1.35, 2.35, cov) + cMain.y * mix(0.25, 0.65, cov);
+        let lightEnergy = exp(-shadowTau);
+        let silver = (pow(sunCos, 8.0) * 0.55 + pow(sunCos, 32.0) * 0.75) * (1.0 - cov * 0.50) * (1.0 - cMain.y * 0.55);
+
+        let sunLit = mix(vec3<f32>(0.96, 0.98, 1.02), s.sunColor * 1.15 + vec3<f32>(0.28), 0.70);
+        let fairShade = vec3<f32>(0.50, 0.59, 0.74);
+        let stormShade = vec3<f32>(0.24, 0.28, 0.34);
+        let shadeCol = mix(fairShade, stormShade, smoothstep(0.35, 0.95, cov));
+        let topCol = mix(sunLit, vec3<f32>(0.68, 0.72, 0.77), smoothstep(0.55, 0.98, cov) * 0.55);
+        var cloudCol = (mix(shadeCol, topCol, clamp(0.18 + 0.82 * lightEnergy, 0.0, 1.0)) + s.sunColor * silver) * mix(0.035, 1.0, tDay);
+        let duskAmt = tDusk * (1.0 - tDay);
+        cloudCol = mix(cloudCol, mix(shadeCol * 0.45, duskH * 1.08, clamp(0.25 + 0.75 * lightEnergy, 0.0, 1.0)), duskAmt * 0.72);
+        if (s.moonIntensity > 0.0) {
+            cloudCol += vec3<f32>(0.45, 0.55, 0.72) * (0.04 + 0.14 * pow(moonCos, 10.0)) * s.moonIntensity * (1.0 - tDay);
+        }
+        sky = mix(sky, cloudCol, clouds * 0.94);
     }
 
     return SkyBase(sky, clearSky, cov);

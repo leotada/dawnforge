@@ -334,3 +334,70 @@ bool checkStars(ref App app) {
     ok &= expect(centered * 100 >= stars * 90, "stars peak at their center");
     return ok;
 }
+
+/// Procedural sky clouds: cloudless at 0, contrasting cumulus + blue sky at 0.38,
+/// and textured overcast relief (not flat grey) at 0.90.
+bool checkClouds(ref App app) {
+    import std.math : sqrt;
+    auto rig = QuadRig.create(app);
+    scope(exit) rig.destroy();
+    app.renderer.postSettings() = neutralPost();
+    auto cam = Camera.create(0.85f, WIN_W, WIN_H, 0.1f, 1000.0f);
+    cam.lookAt(Vec3(0, 0, 0), Vec3(0.0f, 0.32f, -1.0f));
+    rig.scene.setSkyEnabled(true);
+    rig.scene.setSkySun(Vec3(0.35f, 0.58f, -0.73f), Vec3(1.0f, 0.95f, 0.86f));
+    rig.scene.setSkyState(Vec3(0, -1, 0), 0, 0.0f, 0.90f);
+
+    float lumaSpread(const ref Shot s) {
+        double sum = 0, sum2 = 0;
+        uint n = 0;
+        foreach (y; 0 .. s.h) foreach (x; 0 .. s.w) {
+            immutable l = s.luma(x, y);
+            sum += l;
+            sum2 += l * l;
+            n++;
+        }
+        immutable m = sum / n;
+        immutable v = sum2 / n - m * m;
+        return v > 0 ? cast(float) sqrt(v) : 0.0f;
+    }
+
+    rig.scene.setWeather(0, 0, 0.0f);
+    auto clearShot = capture(app, "clouds_clear", (ref FrameContext f) {
+        rig.scene.begin(cam);
+        rig.scene.end(f);
+    });
+    if (!clearShot.valid) return expect(false, "clear frame captured");
+
+    rig.scene.setWeather(0, 0, 0.38f);
+    auto fairShot = capture(app, "clouds_fair", (ref FrameContext f) {
+        rig.scene.begin(cam);
+        rig.scene.end(f);
+    });
+    if (!fairShot.valid) return expect(false, "fair-weather frame captured");
+
+    rig.scene.setWeather(0, 0, 0.90f);
+    auto overcastShot = capture(app, "clouds_overcast", (ref FrameContext f) {
+        rig.scene.begin(cam);
+        rig.scene.end(f);
+    });
+    if (!overcastShot.valid) return expect(false, "overcast frame captured");
+
+    uint whiteCloudPx = 0, blueSkyPx = 0;
+    foreach (y; 0 .. fairShot.h) foreach (x; 0 .. fairShot.w) {
+        immutable r = fairShot.at(x, y, 0);
+        immutable g = fairShot.at(x, y, 1);
+        immutable b = fairShot.at(x, y, 2);
+        if (r > 185 && g > 185 && b > 185 && (cast(int) b - cast(int) r) < 42) whiteCloudPx++;
+        if (b > r + 45) blueSkyPx++;
+    }
+    immutable fairStd = lumaSpread(fairShot);
+    immutable overStd = lumaSpread(overcastShot);
+    immutable clearStd = lumaSpread(clearShot);
+    writefln("  clearStd %.1f, fairStd %.1f (cloud %s, blue %s), overStd %.1f",
+        clearStd, fairStd, whiteCloudPx, blueSkyPx, overStd);
+    bool ok = expect(whiteCloudPx >= 500, "fair weather shows bright clouds");
+    ok &= expect(blueSkyPx >= 500, "fair weather keeps clear blue sky");
+    ok &= expect(overStd >= 8.0f, "overcast sky has internal cloud relief");
+    return ok;
+}
