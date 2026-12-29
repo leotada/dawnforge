@@ -3,7 +3,7 @@
 /// Tracks playback-only `SDL_EVENT_AUDIO_DEVICE_*` events (zero-GC, thread-safe)
 /// and runs a pure state machine that debounces device/profile transitions
 /// (such as Bluetooth A2DP <-> HFP/HSP switches on PipeWire/PulseAudio) and
-/// watches the audio callback heartbeat to resume or reopen the default device.
+/// watches the audio callback heartbeat to resume, reopen, or reset `SDL_INIT_AUDIO`.
 module engine.audio.recovery;
 
 import std.string : fromStringz;
@@ -69,25 +69,21 @@ SDL_AudioStream* openDefaultAudioStream(
     return stream;
 }
 
-/// Replace an existing stream with a new default playback stream, updating recovery state and logging.
-SDL_AudioStream* reopenDefaultAudioStream(
-    SDL_AudioStream* oldStream,
-    ref AudioRecoveryState recovery,
-    int sampleRate,
-    int channels,
-    SDL_AudioStreamCallback callback,
-    void* userdata,
-    float gain = 1.0f
-) nothrow @nogc @trusted {
-    if (oldStream !is null)
-        SDL_DestroyAudioStream(oldStream);
-    recovery.lastEventSeq = audioPlaybackEventSeq();
-    SDL_AudioStream* stream = openDefaultAudioStream(sampleRate, channels, callback, userdata, true, gain);
-    recovery.recordReopenResult(stream !is null);
-    if (stream !is null)
-        info("AudioMixer: reopened default playback device (driver=",
-             currentAudioDriverName(), ", count=", recovery.reopenCount, ")");
-    return stream;
+/// Reason recorded for the most recent recovery trigger.
+enum AudioRecoveryReason : ubyte {
+    none = 0,
+    unbound = 1,
+    event = 2,
+    stall = 3,
+}
+
+private string reasonName(AudioRecoveryReason r) pure nothrow @nogc {
+    final switch (r) {
+        case AudioRecoveryReason.none:    return "manual";
+        case AudioRecoveryReason.unbound: return "unbound";
+        case AudioRecoveryReason.event:   return "event";
+        case AudioRecoveryReason.stall:   return "stall";
+    }
 }
 
 /// Recovery action computed by `AudioRecoveryState.step`.
@@ -95,6 +91,41 @@ enum AudioRecoveryAction : ubyte {
     none = 0,
     resume = 1,
     reopen = 2,
+    reopenReset = 3,
+}
+
+/// Replace an existing stream with a new default playback stream, optionally resetting
+/// `SDL_INIT_AUDIO` to clear stale PipeWire/PulseAudio hotplug caches (e.g. Bluetooth
+/// A2DP <-> HFP profile switches that reuse the same PipeWire `node.name`).
+SDL_AudioStream* reopenDefaultAudioStream(
+    SDL_AudioStream* oldStream,
+    ref AudioRecoveryState recovery,
+    int sampleRate,
+    int channels,
+    SDL_AudioStreamCallback callback,
+    void* userdata,
+    float gain = 1.0f,
+    bool resetSubsystem = false
+) nothrow @nogc @trusted {
+    if (oldStream !is null)
+        SDL_DestroyAudioStream(oldStream);
+    if (resetSubsystem) {
+        SDL_QuitSubSystem(SDL_INIT_AUDIO);
+        if (!SDL_InitSubSystem(SDL_INIT_AUDIO)) {
+            err("AudioMixer: SDL_InitSubSystem(SDL_INIT_AUDIO) failed: ", fromStringz(SDL_GetError()));
+            recovery.recordReopenResult(false, true);
+            return null;
+        }
+    }
+    recovery.lastEventSeq = audioPlaybackEventSeq();
+    SDL_AudioStream* stream = openDefaultAudioStream(sampleRate, channels, callback, userdata, true, gain);
+    immutable reason = recovery.lastReason;
+    recovery.recordReopenResult(stream !is null, resetSubsystem);
+    if (stream !is null)
+        info("AudioMixer: reopened default playback device (driver=",
+             currentAudioDriverName(), ", reason=", reasonName(reason),
+             ", reset=", resetSubsystem ? 1 : 0, ", count=", recovery.reopenCount, ")");
+    return stream;
 }
 
 /// Pure, allocation-free state machine that debounces SDL playback device events
@@ -109,16 +140,19 @@ struct AudioRecoveryState {
     enum double MAX_STEP_DT_SEC    = 0.25;
 
     uint lastEventSeq = 0;
-    double uptime = 0.0;
+    double graceRemaining = BOOT_GRACE_SEC;
     bool eventPending = false;
     double eventDebounce = 0.0;
     ulong lastCallbackTicks = 0;
     double stallElapsed = 0.0;
     double cooldown = 0.0;
+    bool awaitingFirstTick = false;
     uint consecutiveFailures = 0;
+    uint consecutiveStallReopens = 0;
     uint reopenCount = 0;
+    AudioRecoveryReason lastReason = AudioRecoveryReason.none;
 
-    /// Advance recovery timers and decide whether the stream should be resumed or reopened.
+    /// Advance recovery timers and decide whether the stream should be resumed, reopened, or reset.
     AudioRecoveryAction step(
         double dt,
         bool streamReady,
@@ -129,7 +163,10 @@ struct AudioRecoveryState {
     ) pure nothrow @nogc {
         if (!(dt >= 0.0)) return AudioRecoveryAction.none;
         immutable double stepDt = dt > MAX_STEP_DT_SEC ? MAX_STEP_DT_SEC : dt;
-        uptime += stepDt;
+        if (graceRemaining > 0.0) {
+            graceRemaining -= stepDt;
+            if (graceRemaining < 0.0) graceRemaining = 0.0;
+        }
         if (cooldown > 0.0) {
             cooldown -= stepDt;
             if (cooldown < 0.0) cooldown = 0.0;
@@ -137,19 +174,28 @@ struct AudioRecoveryState {
 
         if (eventSeq != lastEventSeq) {
             lastEventSeq = eventSeq;
-            if (uptime >= BOOT_GRACE_SEC) {
+            if (graceRemaining <= 0.0) {
                 eventPending = true;
                 eventDebounce = EVENT_DEBOUNCE_SEC;
             }
         }
 
         if (!streamReady || streamUnbound) {
-            return cooldown <= 0.0 ? AudioRecoveryAction.reopen : AudioRecoveryAction.none;
+            if (cooldown <= 0.0) {
+                lastReason = AudioRecoveryReason.unbound;
+                return (awaitingFirstTick || consecutiveFailures > 0)
+                    ? AudioRecoveryAction.reopenReset : AudioRecoveryAction.reopen;
+            }
+            return AudioRecoveryAction.none;
         }
 
         if (callbackTicks != lastCallbackTicks) {
             lastCallbackTicks = callbackTicks;
             stallElapsed = 0.0;
+            if (callbackTicks > 0) {
+                awaitingFirstTick = false;
+                consecutiveStallReopens = 0;
+            }
         } else {
             stallElapsed += stepDt;
         }
@@ -159,12 +205,14 @@ struct AudioRecoveryState {
             if (eventDebounce <= 0.0 && cooldown <= 0.0) {
                 eventPending = false;
                 eventDebounce = 0.0;
-                return AudioRecoveryAction.reopen;
+                lastReason = AudioRecoveryReason.event;
+                return awaitingFirstTick ? AudioRecoveryAction.reopenReset : AudioRecoveryAction.reopen;
             }
         }
 
         if (stallElapsed >= STALL_TIMEOUT_SEC && cooldown <= 0.0) {
-            return AudioRecoveryAction.reopen;
+            lastReason = AudioRecoveryReason.stall;
+            return awaitingFirstTick ? AudioRecoveryAction.reopenReset : AudioRecoveryAction.reopen;
         }
 
         if (streamPaused) {
@@ -174,16 +222,30 @@ struct AudioRecoveryState {
         return AudioRecoveryAction.none;
     }
 
-    /// Record the outcome of a reopen attempt, resetting timers and applying backoff on failure.
-    void recordReopenResult(bool ok) pure nothrow @nogc {
+    /// Record the outcome of a reopen attempt, resetting timers and applying backoff on failure
+    /// or repeated stalls (when a reopened stream never produces a callback tick).
+    void recordReopenResult(bool ok, bool resetSubsystem = false) pure nothrow @nogc {
+        immutable bool wasStillStalled = awaitingFirstTick;
         eventPending = false;
         eventDebounce = 0.0;
         stallElapsed = 0.0;
         lastCallbackTicks = 0;
+        lastReason = AudioRecoveryReason.none;
+        if (resetSubsystem)
+            graceRemaining = BOOT_GRACE_SEC;
+
         if (ok) {
             reopenCount++;
             consecutiveFailures = 0;
-            cooldown = BASE_COOLDOWN_SEC;
+            awaitingFirstTick = true;
+            if (wasStillStalled) {
+                consecutiveStallReopens++;
+                immutable uint shift = consecutiveStallReopens > 2 ? 2u : consecutiveStallReopens;
+                immutable double backoff = BASE_COOLDOWN_SEC * cast(double)(1u << shift);
+                cooldown = backoff > MAX_COOLDOWN_SEC ? MAX_COOLDOWN_SEC : backoff;
+            } else {
+                cooldown = BASE_COOLDOWN_SEC;
+            }
         } else {
             consecutiveFailures++;
             immutable uint shift = consecutiveFailures > 2 ? 2u : consecutiveFailures;
@@ -207,7 +269,7 @@ AudioRecoveryAction pollAudioRecovery(
     return recovery.step(dt, streamReady, unbound, paused, callbackTicks, seq);
 }
 
-@("audio recovery: debounce, boot grace, stall watchdog, pause resume, and backoff")
+@("audio recovery: debounce, boot grace, stall escalation to subsystem reset, and backoff")
 unittest {
     AudioRecoveryState r;
     // Ignore boot-time ADDED burst during grace period.
@@ -223,38 +285,50 @@ unittest {
     notifyAudioDeviceEvent(SDL_EVENT_AUDIO_DEVICE_FORMAT_CHANGED, 42, false);
     assert(audioPlaybackEventSeq() == seqBefore + 1);
 
-    // Back-to-back playback events coalesce into a single reopen after debounce.
+    // Back-to-back playback events coalesce into a single stream reopen after debounce.
     assert(r.step(0.1, true, false, false, 4, 3) == AudioRecoveryAction.none);
     assert(r.step(0.15, true, false, false, 5, 4) == AudioRecoveryAction.none);
     assert(r.step(0.15, true, false, false, 6, 4) == AudioRecoveryAction.none);
     assert(r.step(0.20, true, false, false, 7, 4) == AudioRecoveryAction.reopen);
-    r.recordReopenResult(true);
-    assert(r.reopenCount == 1);
+    assert(r.lastReason == AudioRecoveryReason.event);
+    r.recordReopenResult(true, false);
+    assert(r.reopenCount == 1 && r.awaitingFirstTick && r.cooldown == 2.0);
 
-    // Cooldown prevents flapping immediately after reopen.
-    assert(r.step(0.2, true, true, false, 0, 4) == AudioRecoveryAction.none);
-    foreach (_; 0 .. 10)
-        r.step(0.2, true, false, false, 1, 4);
-    assert(r.step(0.1, true, true, false, 1, 4) == AudioRecoveryAction.reopen);
+    // If callbacks NEVER start after stream-only reopen, escalate to full subsystem reset + backoff.
+    foreach (_; 0 .. 7)
+        assert(r.step(0.25, true, false, false, 0, 4) == AudioRecoveryAction.none);
+    assert(r.step(0.25, true, false, false, 0, 4) == AudioRecoveryAction.reopenReset);
+    assert(r.lastReason == AudioRecoveryReason.stall);
+    r.recordReopenResult(true, true);
+    assert(r.reopenCount == 2 && r.cooldown == 4.0 && r.graceRemaining == AudioRecoveryState.BOOT_GRACE_SEC);
 
-    // Exponential backoff on repeated failures.
-    r.recordReopenResult(false);
+    // Post-reset ADDED burst is absorbed during graceRemaining; once ticks resume, backoff resets.
+    assert(r.step(0.2, true, false, false, 1, 5) == AudioRecoveryAction.none);
+    assert(!r.awaitingFirstTick && r.consecutiveStallReopens == 0);
+
+    // Exponential backoff on repeated open failures, and failed open escalates to subsystem reset.
+    r.awaitingFirstTick = false;
+    r.recordReopenResult(false, false);
     assert(r.cooldown == 4.0);
-    r.recordReopenResult(false);
+    foreach (_; 0 .. 16)
+        assert(r.step(0.25, false, true, false, 0, 5) == AudioRecoveryAction.none);
+    assert(r.step(0.25, false, true, false, 0, 5) == AudioRecoveryAction.reopenReset);
+    assert(r.lastReason == AudioRecoveryReason.unbound);
+    r.recordReopenResult(false, false);
     assert(r.cooldown == 8.0);
-    r.recordReopenResult(false);
+    r.recordReopenResult(false, false);
     assert(r.cooldown == 8.0);
-    r.recordReopenResult(true);
-    assert(r.consecutiveFailures == 0 && r.cooldown == 2.0 && r.reopenCount == 2);
+    r.recordReopenResult(true, false);
+    assert(r.consecutiveFailures == 0 && r.cooldown == 2.0 && r.reopenCount == 3);
 
     // Unexpected pause requests resume while healthy.
     AudioRecoveryState rp;
-    rp.uptime = 2.0;
+    rp.graceRemaining = 0.0;
     assert(rp.step(0.016, true, false, true, 1, 0) == AudioRecoveryAction.resume);
 
     // Callback stall triggers reopen after STALL_TIMEOUT_SEC (clamped against large single-frame hitches).
     AudioRecoveryState rs;
-    rs.uptime = 2.0;
+    rs.graceRemaining = 0.0;
     assert(rs.step(5.0, true, false, false, 10, 0) == AudioRecoveryAction.none); // clamped to 0.25s; primes lastCallbackTicks
     foreach (_; 0 .. 5)
         assert(rs.step(0.25, true, false, false, 10, 0) == AudioRecoveryAction.none);

@@ -445,12 +445,12 @@ struct AudioMixer {
     uint reopenCount() const nothrow @nogc { return recovery.reopenCount; }
 
     /// Reopen the default playback stream while preserving mixer state and master gain.
-    bool reopenDefault() @trusted nothrow @nogc {
+    bool reopenDefault(bool resetSubsystem = false) @trusted nothrow @nogc {
         if (state is null) return false;
+        if (stream !is null) { SDL_DestroyAudioStream(stream); stream = null; }
         state.audioThreadExcluded = false;
         atomicStore!(MemoryOrder.rel)(state.callbackTicks, 0UL);
-        stream = reopenDefaultAudioStream(stream, recovery, state.outputRate,
-            state.outputChannels, &mixerStreamCallback, state, state.masterGain);
+        stream = reopenDefaultAudioStream(null, recovery, state.outputRate, state.outputChannels, &mixerStreamCallback, state, state.masterGain, resetSubsystem);
         _ready = stream !is null;
         return _ready;
     }
@@ -460,9 +460,10 @@ struct AudioMixer {
         if (state is null) return false;
         immutable ticks = atomicLoad!(MemoryOrder.acq)(state.callbackTicks);
         final switch (pollAudioRecovery(recovery, stream, _ready, ticks, dt)) {
-            case AudioRecoveryAction.none:   return false;
-            case AudioRecoveryAction.resume: if (stream !is null) SDL_ResumeAudioStreamDevice(stream); return false;
-            case AudioRecoveryAction.reopen: return reopenDefault();
+            case AudioRecoveryAction.none:        return false;
+            case AudioRecoveryAction.resume:      if (stream !is null) SDL_ResumeAudioStreamDevice(stream); return false;
+            case AudioRecoveryAction.reopen:      return reopenDefault(false);
+            case AudioRecoveryAction.reopenReset: return reopenDefault(true);
         }
     }
 
