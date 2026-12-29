@@ -1,23 +1,11 @@
-/// Audio engine built on SDL3's playback streams.
-///
-/// Usage:
-///   auto audio = AudioEngine.create();
-///   auto clip  = AudioClip.loadWav("sfx/click.wav");
-///   audio.play(clip);
-///   ...on shutdown...
-///   clip.destroy();
-///   audio.destroy();
-///
-/// Each `play()` queues a copy of the clip's raw PCM into the shared playback
-/// stream. For multi-voice / mixing / streaming music, extend this with a
-/// per-voice stream or an SDL audio mixer.
+/// Multi-voice polyphonic audio mixer (`AudioMixer`), buses, DSP, and streaming integration.
+/// Re-exports `AudioClip`, `AudioEngine`, and default-device recovery helpers.
 module engine.audio.engine;
 
-import std.string : fromStringz;
-
 import bindings.sdl3;
-import core.atomic : atomicLoad, MemoryOrder;
+import core.atomic : atomicLoad, atomicOp, atomicStore, MemoryOrder;
 public import engine.audio.clip : AudioClip;
+public import engine.audio.recovery;
 public import engine.audio.simple : AudioEngine;
 import engine.audio.dsp : DspChain, processDspChain;
 import engine.audio.fx : MasterLimiter, ReverbParams, StereoReverb;
@@ -130,6 +118,7 @@ private struct MixerState {
     int outputRate = 48_000;
     int outputChannels = 2;
     bool audioThreadExcluded = false;
+    shared(ulong) callbackTicks = 0;
 }
 
 private float readSampleNorm(const(ubyte)* data, SDL_AudioFormat fmt,
@@ -394,6 +383,7 @@ private extern(C) void mixerStreamCallback(
         excludeAudioThreadFromGc();
         state.audioThreadExcluded = true;
     }
+    atomicOp!"+="(state.callbackTicks, 1UL);
     immutable uint ch = state.outputChannels > 0 ? cast(uint) state.outputChannels : 2;
     immutable uint bytesPerFrame = ch * cast(uint) float.sizeof;
     if (bytesPerFrame == 0) return;
@@ -420,6 +410,7 @@ private extern(C) void mixerStreamCallback(
 struct AudioMixer {
     private SDL_AudioStream* stream;
     private MixerState* state;
+    private AudioRecoveryState recovery;
     private bool _ready;
 
     @disable this(this);
@@ -427,7 +418,6 @@ struct AudioMixer {
     /// Open a real-time polyphonic mixer on the default playback device.
     static AudioMixer create(int sampleRate = 48_000, int channels = 2) @trusted {
         import core.stdc.stdlib : calloc, free;
-        import core.stdc.string : memset;
 
         AudioMixer m;
         auto st = cast(MixerState*) calloc(1, MixerState.sizeof);
@@ -438,34 +428,43 @@ struct AudioMixer {
         *st = MixerState.init;
         st.outputRate = sampleRate > 0 ? sampleRate : 48_000;
         st.outputChannels = channels > 0 ? channels : 2;
-        foreach (i; 0 .. MAX_AUDIO_VOICES) {
-            st.voices[i].generation = 1;
-        }
+        foreach (i; 0 .. MAX_AUDIO_VOICES) st.voices[i].generation = 1;
 
-        SDL_AudioSpec spec;
-        spec.format = SDL_AudioFormat.SDL_AUDIO_F32LE;
-        spec.channels = st.outputChannels;
-        spec.freq = st.outputRate;
-
-        m.stream = SDL_OpenAudioDeviceStream(
-            SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK,
-            &spec,
-            &mixerStreamCallback,
-            st
-        );
-        if (m.stream is null) {
-            err("AudioMixer: SDL_OpenAudioDeviceStream failed: ", fromStringz(SDL_GetError()));
-            free(st);
-            return m;
-        }
+        m.stream = openDefaultAudioStream(st.outputRate, st.outputChannels, &mixerStreamCallback, st);
+        if (m.stream is null) { free(st); return m; }
         m.state = st;
-        SDL_ResumeAudioStreamDevice(m.stream);
+        m.recovery.lastEventSeq = audioPlaybackEventSeq();
         m._ready = true;
-        info("AudioMixer online: ", st.outputRate, "Hz, ", st.outputChannels, " ch, ", MAX_AUDIO_VOICES, " voices");
+        info("AudioMixer online: ", st.outputRate, "Hz, ", st.outputChannels, " ch, ",
+             MAX_AUDIO_VOICES, " voices (driver=", currentAudioDriverName(), ")");
         return m;
     }
 
     bool isReady() const nothrow @nogc { return _ready && state !is null; }
+    bool hasState() const nothrow @nogc { return state !is null; }
+    uint reopenCount() const nothrow @nogc { return recovery.reopenCount; }
+
+    /// Reopen the default playback stream while preserving mixer state and master gain.
+    bool reopenDefault() @trusted nothrow @nogc {
+        if (state is null) return false;
+        state.audioThreadExcluded = false;
+        atomicStore!(MemoryOrder.rel)(state.callbackTicks, 0UL);
+        stream = reopenDefaultAudioStream(stream, recovery, state.outputRate,
+            state.outputChannels, &mixerStreamCallback, state, state.masterGain);
+        _ready = stream !is null;
+        return _ready;
+    }
+
+    /// Poll playback events, device state, and callback heartbeat; returns `true` if reopened.
+    bool update(double dt) @trusted nothrow @nogc {
+        if (state is null) return false;
+        immutable ticks = atomicLoad!(MemoryOrder.acq)(state.callbackTicks);
+        final switch (pollAudioRecovery(recovery, stream, _ready, ticks, dt)) {
+            case AudioRecoveryAction.none:   return false;
+            case AudioRecoveryAction.resume: if (stream !is null) SDL_ResumeAudioStreamDevice(stream); return false;
+            case AudioRecoveryAction.reopen: return reopenDefault();
+        }
+    }
 
     private bool resolveVoice(VoiceId id, out uint idx, out uint gen) const nothrow @nogc pure {
         if (id == 0) return false;

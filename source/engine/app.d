@@ -14,6 +14,7 @@ import engine.assets.png : saveRgbaPngZ;
 import engine.core.log;
 import engine.core.arena : FrameArena;
 import engine.core.gc : gcStepFrameSlack, gcDefragment;
+import engine.audio.recovery : notifyAudioDeviceEvent;
 import engine.devtools.profiler : profileZone, profilerEndFrame;
 import core.time : MonoTime, Duration, usecs;
 
@@ -183,6 +184,10 @@ struct App {
         while (SDL_PollEvent(&ev)) {
             if (ev.type == SDL_EVENT_LOW_MEMORY || ev.type == SDL_EVENT_WILL_ENTER_BACKGROUND) {
                 gcDefragment();
+            } else if (ev.type == SDL_EVENT_AUDIO_DEVICE_ADDED
+                || ev.type == SDL_EVENT_AUDIO_DEVICE_REMOVED
+                || ev.type == SDL_EVENT_AUDIO_DEVICE_FORMAT_CHANGED) {
+                notifyAudioDeviceEvent(ev.type, ev.adevice.which, ev.adevice.recording);
             }
             input.processEvent(ev);
         }

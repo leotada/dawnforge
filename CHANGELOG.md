@@ -9,6 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
+- Automatic default audio playback recovery (`bindings.sdl3`, `engine.app`, `engine.audio.recovery`, `engine.audio.engine`, `engine.audio.simple`): bound `SDL_EVENT_AUDIO_DEVICE_ADDED`/`REMOVED`/`FORMAT_CHANGED`, `SDL_AudioDeviceEvent`, `SDL_GetCurrentAudioDriver`, `SDL_GetAudioStreamDevice`, and `SDL_AudioStreamDevicePaused`; added `notifyAudioDeviceEvent`, `audioPlaybackEventSeq`, `currentAudioDriverName`, `openDefaultAudioStream`, `pollAudioRecovery`, `AudioRecoveryAction`, `AudioRecoveryState`, `AudioMixer.update(dt)`, `AudioMixer.reopenDefault()`, `AudioMixer.hasState()`, `AudioMixer.reopenCount()`, and `AudioEngine.reopenDefault()`. Preserves active voices, bus gains, DSP chains, reverb, limiter, and master gain across Bluetooth profile switches (A2DP ↔ HFP/HSP) and hotplug stalls, and resets `audioThreadExcluded` so reopened audio threads re-register with GC exclusion.
 - Reusable per-worker `ZstdCompressor` and `zstdCompressWithContext` (`engine.assets.zstd`).
 - Single-pass / parallel multi-pattern Wu-Manber obfuscation verifier (`engine.assets.pak_verify`: `scanPakObfuscation`, `scanPakObfuscationParallel`) replacing `O(N * M)` `canFind` scans in `ExportPipeline` and `dawnforge-pak`.
 - Content-addressed disk cache for pre-encryption Zstd `GEPK` v2 payloads (`engine.assets.pak_cache`) and cached static engine archive builder with parallel LDC batch compilation (`editor.export_cache`).

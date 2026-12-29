@@ -6,4 +6,5 @@ public import engine.audio.engine;
 public import engine.audio.spatial;
 public import engine.audio.dsp;
 public import engine.audio.fx;
+public import engine.audio.recovery;
 public import engine.audio.stream;

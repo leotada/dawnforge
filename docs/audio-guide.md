@@ -21,7 +21,7 @@ Re-exported from `import engine;` or `import engine.audio;`.
 
 ## 2. `AudioMixer` & the 8 Audio Buses
 
-`AudioMixer` mixes up to 32 polyphonic voices at 48 kHz stereo F32 into an SDL3 audio stream. Every voice is routed into one of 8 independent buses (`AudioBus`):
+`AudioMixer` mixes up to 64 polyphonic voices at 48 kHz stereo F32 into an SDL3 audio stream. Every voice is routed into one of 8 independent buses (`AudioBus`):
 
 | Bus | Typical Usage |
 |---|---|
@@ -57,6 +57,7 @@ if (mixer.isPlaying(v)) {
 
 - `VoiceId` (`ulong`) is a generational handle (`0` = invalid / skipped).
 - Call `mixer.stop(v)` or `mixer.setPaused(v, true/false)` to control live voices.
+- Call `mixer.update(dt)` once per frame (including while paused/in menus) to recover automatically from playback device hotplugs, Bluetooth A2DP ↔ HFP/HSP profile switches, unexpected device pauses, or callback stalls. `App.drainEvents()` feeds `SDL_EVENT_AUDIO_DEVICE_*` playback events to `notifyAudioDeviceEvent()`, and `AudioMixer.reopenDefault()` reopens `SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK` while preserving active voices, bus gains, DSP chains, reverb, limiter, and master gain. `AudioEngine.reopenDefault()` provides the same manual recovery for the simple single-stream API.
 
 ---
 

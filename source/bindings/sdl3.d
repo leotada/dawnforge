@@ -104,6 +104,11 @@ enum : uint {
     SDL_EVENT_GAMEPAD_UPDATE_COMPLETE      = 0x65A,
     SDL_EVENT_GAMEPAD_STEAM_HANDLE_UPDATED = 0x65B,
 
+    // Audio device events (SDL_events.h)
+    SDL_EVENT_AUDIO_DEVICE_ADDED          = 0x1100,
+    SDL_EVENT_AUDIO_DEVICE_REMOVED        = 0x1101,
+    SDL_EVENT_AUDIO_DEVICE_FORMAT_CHANGED = 0x1102,
+
     // Drop events
     SDL_EVENT_DROP_FILE              = 0x1000,
     SDL_EVENT_DROP_TEXT              = 0x1001,
@@ -303,6 +308,17 @@ struct SDL_GamepadDeviceEvent {
     SDL_JoystickID which;
 }
 
+struct SDL_AudioDeviceEvent {
+    uint type;
+    uint reserved;
+    ulong timestamp;
+    SDL_AudioDeviceID which;
+    bool recording;
+    ubyte padding1;
+    ubyte padding2;
+    ubyte padding3;
+}
+
 struct SDL_Rect {
     int x, y, w, h;
 }
@@ -318,6 +334,7 @@ union SDL_Event {
     SDL_GamepadDeviceEvent gdevice;
     SDL_GamepadAxisEvent gaxis;
     SDL_GamepadButtonEvent gbutton;
+    SDL_AudioDeviceEvent adevice;
     SDL_DropEvent drop;
     ubyte[128] padding;
 }
@@ -607,6 +624,9 @@ bool SDL_SetAudioStreamGain(SDL_AudioStream* stream, float gain);
 float SDL_GetAudioStreamGain(SDL_AudioStream* stream);
 bool SDL_LockAudioStream(SDL_AudioStream* stream);
 bool SDL_UnlockAudioStream(SDL_AudioStream* stream);
+const(char)* SDL_GetCurrentAudioDriver();
+SDL_AudioDeviceID SDL_GetAudioStreamDevice(SDL_AudioStream* stream);
+bool SDL_AudioStreamDevicePaused(SDL_AudioStream* stream);
 bool SDL_ConvertAudioSamples(const(SDL_AudioSpec)* src_spec, const(ubyte)* src_data, int src_len,
                              const(SDL_AudioSpec)* dst_spec, ubyte** dst_data, int* dst_len);
 

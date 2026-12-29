@@ -6,6 +6,7 @@ import std.string : fromStringz;
 
 import bindings.sdl3;
 import engine.audio.clip : AudioClip;
+import engine.audio.recovery : openDefaultAudioStream;
 import engine.core.log;
 
 @safe:
@@ -49,6 +50,19 @@ struct AudioEngine {
     /// Stop all audio immediately and clear the playback queue.
     void stop() @trusted nothrow @nogc {
         if (_ready) SDL_ClearAudioStream(stream);
+    }
+
+    /// Reopen the default playback device stream using the configured format.
+    bool reopenDefault() @trusted nothrow @nogc {
+        if (stream !is null) {
+            SDL_DestroyAudioStream(stream);
+            stream = null;
+        }
+        _ready = false;
+        if (openSpec.channels <= 0 || openSpec.freq <= 0) return false;
+        stream = openDefaultAudioStream(openSpec.freq, openSpec.channels, null, null);
+        _ready = stream !is null;
+        return _ready;
     }
 
     void destroy() @trusted nothrow @nogc {
