@@ -226,9 +226,28 @@ package(engine.scene) void endScene(ref Scene3DState s, ref FrameContext frame) 
             }
             s.sortOrder[orderCount++] = cast(uint) i;
         }
+        static if (pass == 0 || pass == 1) {
+            if (orderCount > 1) {
+                s.sortOrder[0 .. orderCount].sort!((ai, bi) {
+                    const a = &s.batches[ai];
+                    const b = &s.batches[bi];
+                    immutable int as = a.skinnedMesh !is null ? 1 : 0;
+                    immutable int bs = b.skinnedMesh !is null ? 1 : 0;
+                    if (as != bs) return as < bs;
+                    if (a.material.surfaceShader != b.material.surfaceShader)
+                        return a.material.surfaceShader < b.material.surfaceShader;
+                    immutable auto abg = cast(size_t) a.material.bindGroup;
+                    immutable auto bbg = cast(size_t) b.material.bindGroup;
+                    if (abg != bbg) return abg < bbg;
+                    return as ? (cast(size_t) a.skinnedMesh < cast(size_t) b.skinnedMesh)
+                              : (cast(size_t) a.mesh < cast(size_t) b.mesh);
+                });
+            }
+        }
         if (pass == 1 && orderCount > 0 && frame.owner !is null) {
             frame.owner.snapshotOpaque(frame);
             snapshotTaken = true;
+            softDepthReady = true;
             sceneDirtySinceSnapshot = false;
             setSceneSnapshotViews(s, frame.owner.opaqueColorView(), frame.owner.opaqueDepthView());
             frame.setBindGroup(0, s.frameBindGroup);

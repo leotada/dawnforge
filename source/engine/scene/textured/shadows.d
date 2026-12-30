@@ -355,29 +355,77 @@ package(engine.scene) WGPURenderPipeline tableShadowPipeline(ref Scene3DState s,
     return *slot;
 }
 
-package(engine.scene) bool bindShadowCaster(ref Scene3DState s, WGPURenderPassEncoder pass, uint vertexStride, ref Material mat, bool ds,
+private struct ShadowPassState {
+    WGPURenderPipeline pipeline;
+    WGPUBindGroup bg0, bg1, bg2;
+    uint bg0Offset = uint.max;
+    WGPUBuffer vb0, vb1, ib;
+    ulong vb0Size, vb1Size, ibSize;
+    WGPUIndexFormat ibFmt;
+
+    void reset() nothrow @nogc { this = ShadowPassState.init; }
+    void setPipeline(WGPURenderPassEncoder pass, WGPURenderPipeline p) nothrow @nogc @trusted {
+        if (p !is null && pipeline is p) return;
+        pipeline = p;
+        wgpuRenderPassEncoderSetPipeline(pass, p);
+    }
+    void setBg0(WGPURenderPassEncoder pass, WGPUBindGroup bg, uint dynOffset) nothrow @nogc @trusted {
+        if (bg !is null && bg0 is bg && bg0Offset == dynOffset) return;
+        bg0 = bg;
+        bg0Offset = dynOffset;
+        wgpuRenderPassEncoderSetBindGroup(pass, 0, bg, 1, &dynOffset);
+    }
+    void setBg1(WGPURenderPassEncoder pass, WGPUBindGroup bg) nothrow @nogc @trusted {
+        if (bg !is null && bg1 is bg) return;
+        bg1 = bg;
+        wgpuRenderPassEncoderSetBindGroup(pass, 1, bg, 0, null);
+    }
+    void setBg2(WGPURenderPassEncoder pass, WGPUBindGroup bg) nothrow @nogc @trusted {
+        if (bg !is null && bg2 is bg) return;
+        bg2 = bg;
+        wgpuRenderPassEncoderSetBindGroup(pass, 2, bg, 0, null);
+    }
+    void setVb0(WGPURenderPassEncoder pass, WGPUBuffer buf, ulong size) nothrow @nogc @trusted {
+        if (buf !is null && vb0 is buf && vb0Size == size) return;
+        vb0 = buf; vb0Size = size;
+        wgpuRenderPassEncoderSetVertexBuffer(pass, 0, buf, 0, size);
+    }
+    void setVb1(WGPURenderPassEncoder pass, WGPUBuffer buf, ulong size) nothrow @nogc @trusted {
+        if (buf !is null && vb1 is buf && vb1Size == size) return;
+        vb1 = buf; vb1Size = size;
+        wgpuRenderPassEncoderSetVertexBuffer(pass, 1, buf, 0, size);
+    }
+    void setIb(WGPURenderPassEncoder pass, WGPUBuffer buf, WGPUIndexFormat fmt, ulong size) nothrow @nogc @trusted {
+        if (buf !is null && ib is buf && ibFmt == fmt && ibSize == size) return;
+        ib = buf; ibFmt = fmt; ibSize = size;
+        wgpuRenderPassEncoderSetIndexBuffer(pass, buf, fmt, 0, size);
+    }
+}
+
+package(engine.scene) bool bindShadowCaster(ref Scene3DState s, WGPURenderPassEncoder pass, ref ShadowPassState st,
+                                             uint vertexStride, ref Material mat, bool ds,
                                              uint dynOffset, ref bool groupZeroIsSurface) nothrow @nogc @trusted {
     bool masked = mat.renderState.alphaMask;
     auto p = displacedShadowPipeline(s, mat.surfaceShader, vertexStride, ds, masked);
     if (p !is null) {
-        wgpuRenderPassEncoderSetBindGroup(pass, 0, s.shadowSurfaceBg, 1, &dynOffset);
-        wgpuRenderPassEncoderSetBindGroup(pass, 1, mat.bindGroup, 0, null);
+        st.setBg0(pass, s.shadowSurfaceBg, dynOffset);
+        st.setBg1(pass, mat.bindGroup);
         groupZeroIsSurface = true;
     } else {
         if (groupZeroIsSurface) {
-            wgpuRenderPassEncoderSetBindGroup(pass, 0, s.shadowVpBg, 1, &dynOffset);
+            st.setBg0(pass, s.shadowVpBg, dynOffset);
             groupZeroIsSurface = false;
         }
         if (masked) {
             p = maskedShadowPipeline(s, vertexStride == 48 ? MeshLayout.stride48 : MeshLayout.stride32, ds);
-            if (p !is null) wgpuRenderPassEncoderSetBindGroup(pass, 1, mat.bindGroup, 0, null);
+            if (p !is null) st.setBg1(pass, mat.bindGroup);
         }
         if (p is null) {
             masked = false;
             p = s.shadowPipe.pipelineFor(vertexStride, ds);
         }
     }
-    wgpuRenderPassEncoderSetPipeline(pass, p);
+    st.setPipeline(pass, p);
     return masked;
 }
 
@@ -401,11 +449,20 @@ package(engine.scene) void encodeShadowView(ref Scene3DState s, WGPUCommandEncod
         memcpy(lightVp.m.ptr, s.shadowVpStaging.ptr + vpSlot * SHADOW_VP_STRIDE, 64);
     }
     immutable lightFrustum = Frustum.fromViewProj(lightVp);
+    ShadowPassState st;
     if (drawBatches) {
-        wgpuRenderPassEncoderSetBindGroup(pass, 0, s.shadowVpBg, 1, &dynOffset);
+        st.setBg0(pass, s.shadowVpBg, dynOffset);
         bool groupZeroIsSurface = false;
-        foreach (bi, ref b; s.batches[0 .. s.batchCount]) {
+        // Bucket dynamic casters into 3 passes (plain static-mesh, masked/displaced, skinned)
+        // so consecutive draws share pipeline/bind-group state with zero allocation.
+        foreach (bucket; 0 .. 3) foreach (bi, ref b; s.batches[0 .. s.batchCount]) {
             if (b.instances.length == 0 || !b.material.renderState.depthWrite) continue;
+            immutable bool isSkinned = b.skinnedMesh !is null;
+            immutable bool isSpecial = !isSkinned && (b.material.renderState.alphaMask
+                || (b.material.surfaceShader != 0 && b.material.surfaceShader <= s.surfaceShaderCount
+                    && s.surfaceShaders[b.material.surfaceShader - 1].displace != DisplaceKind.none));
+            immutable int want = isSkinned ? 2 : (isSpecial ? 1 : 0);
+            if (want != bucket) continue;
             uint first = b.base, count = cast(uint) b.instances.length;
             WGPUBuffer instBuf = s.sharedInstBuf;
             ulong instBytes = s.sharedCapacity * TexInstanceData.sizeof;
@@ -422,119 +479,103 @@ package(engine.scene) void encodeShadowView(ref Scene3DState s, WGPUCommandEncod
                 }
             }
             if (count == 0) continue;
-            if (b.skinnedMesh !is null) {
+            if (isSkinned) {
                 if (groupZeroIsSurface) {
-                    wgpuRenderPassEncoderSetBindGroup(pass, 0, s.shadowVpBg, 1, &dynOffset);
+                    st.setBg0(pass, s.shadowVpBg, dynOffset);
                     groupZeroIsSurface = false;
                 }
                 immutable ds = b.material.renderState.doubleSided;
                 WGPURenderPipeline p;
                 if (b.material.renderState.alphaMask) {
                     p = maskedShadowPipeline(s, MeshLayout.skinned, ds);
-                    if (p !is null) wgpuRenderPassEncoderSetBindGroup(pass, 2, b.material.bindGroup, 0, null);
+                    if (p !is null) st.setBg2(pass, b.material.bindGroup);
                 }
                 if (p is null) p = s.shadowPipe.skinnedPipelineFor(ds);
-                wgpuRenderPassEncoderSetPipeline(pass, p);
-                wgpuRenderPassEncoderSetBindGroup(pass, 1, s.skinPaletteBg, 0, null);
-                wgpuRenderPassEncoderSetVertexBuffer(pass, 0, b.skinnedMesh.vertexBuffer, 0, b.skinnedMesh.vertexBufSize);
-                wgpuRenderPassEncoderSetVertexBuffer(pass, 1, instBuf, 0, instBytes);
-                wgpuRenderPassEncoderSetIndexBuffer(pass, b.skinnedMesh.indexBuffer, b.skinnedMesh.indexFormat, 0, b.skinnedMesh.indexBufSize);
+                st.setPipeline(pass, p);
+                st.setBg1(pass, s.skinPaletteBg);
+                st.setVb0(pass, b.skinnedMesh.vertexBuffer, b.skinnedMesh.vertexBufSize);
+                st.setVb1(pass, instBuf, instBytes);
+                st.setIb(pass, b.skinnedMesh.indexBuffer, b.skinnedMesh.indexFormat, b.skinnedMesh.indexBufSize);
                 wgpuRenderPassEncoderDrawIndexed(pass, b.skinnedMesh.indexCount, count, 0, 0, first);
                 s.frameStats.shadowDrawCalls++;
                 s.frameStats.shadowInstancesDrawn += count;
                 continue;
             }
-            immutable masked = bindShadowCaster(s, pass, b.mesh.vertexStride, *b.material,
+            immutable masked = bindShadowCaster(s, pass, st, b.mesh.vertexStride, *b.material,
                                                 casterDoubleSided(*b.mesh, *b.material), dynOffset,
                                                 groupZeroIsSurface);
-            wgpuRenderPassEncoderSetVertexBuffer(pass, 0, b.mesh.vertexBuffer, 0, b.mesh.vertexBufSize);
-            wgpuRenderPassEncoderSetVertexBuffer(pass, 1, instBuf, 0, instBytes);
+            st.setVb0(pass, b.mesh.vertexBuffer, b.mesh.vertexBufSize);
+            st.setVb1(pass, instBuf, instBytes);
             ShadowLodDraw lod = b.mesh.shadowLodDraw(b.lod, masked);
             WGPUBuffer indexBuf = lod.useLodRange ? b.mesh.indexBuffer : b.mesh.shadowDrawBuffer();
             ulong indexBytes = lod.useLodRange ? b.mesh.indexBufSize : b.mesh.shadowDrawBytes();
-            wgpuRenderPassEncoderSetIndexBuffer(pass, indexBuf, b.mesh.indexFormat, 0, indexBytes);
+            st.setIb(pass, indexBuf, b.mesh.indexFormat, indexBytes);
             wgpuRenderPassEncoderDrawIndexed(pass, lod.count, count, lod.first, 0, first);
             s.frameStats.shadowDrawCalls++;
             s.frameStats.shadowInstancesDrawn += count;
         }
         if (groupZeroIsSurface) {
-            wgpuRenderPassEncoderSetBindGroup(pass, 0, s.shadowVpBg, 1, &dynOffset);
+            st.setBg0(pass, s.shadowVpBg, dynOffset);
             groupZeroIsSurface = false;
         }
         if (s.staticCount > 0) {
             foreach (sib; s.staticBufs[0 .. s.staticCount])
                 if (sib.gpuCulled && kind != ShadowViewKind.local)
-                    encodeStaticShadowGpu(s, pass, *sib, 1 + vpSlot, dynOffset);
-                else encodeStaticShadow(s, pass, *sib, lightFrustum, distanceCull, dynOffset,
+                    encodeStaticShadowGpu(s, pass, st, *sib, 1 + vpSlot, dynOffset);
+                else encodeStaticShadow(s, pass, st, *sib, lightFrustum, distanceCull, dynOffset,
                     kind == ShadowViewKind.cascade && s.cascadeReceiverCulling && vpSlot < MAX_CASCADES
                         ? &s.cascadeReceivers[vpSlot] : null);
         }
     }
     if (kind != ShadowViewKind.local) {
-        foreach (hook; s.shadowHooks[0 .. s.shadowHookCount])
+        foreach (hook; s.shadowHooks[0 .. s.shadowHookCount]) {
             hook(pass, s.shadowVpBg, dynOffset, lightFrustum);
+            st.reset();
+        }
     }
     endShadowPass(pass);
 }
 
-package(engine.scene) void encodeStaticShadow(ref Scene3DState s, WGPURenderPassEncoder pass, ref StaticInstanceBuffer sib,
+package(engine.scene) void encodeStaticShadow(ref Scene3DState s, WGPURenderPassEncoder pass, ref ShadowPassState st,
+                                              ref StaticInstanceBuffer sib,
                                               ref const Frustum lightFrustum, bool dirView,
                                               uint dynOffset, const(ReceiverCull)* receiver = null) nothrow @nogc @trusted {
     immutable n = collectStaticRuns(s, sib, lightFrustum, dirView, receiver);
     bool groupZeroIsSurface = false;
     scope(exit) if (groupZeroIsSurface)
-        wgpuRenderPassEncoderSetBindGroup(pass, 0, s.shadowVpBg, 1, &dynOffset);
+        st.setBg0(pass, s.shadowVpBg, dynOffset);
     uint boundGroup = uint.max;
-    WGPUBuffer boundIndex = null;
-    bool instancesBound = false;
     bool masked = false;
+    st.setVb1(pass, sib.instanceBuf, sib.instanceCount * TexInstanceData.sizeof);
     foreach (ref run; s.staticRuns[0 .. n]) {
         auto g = &sib.groups[run.group];
         auto mesh = sib.meshes[g.mesh];
         auto mat = sib.materials[g.material];
         if (!mat.renderState.depthWrite) continue;
-        if (run.group == boundGroup) {
-            ShadowLodDraw lodSame = mesh.shadowLodDraw(run.lod, masked);
-            WGPUBuffer ib = lodSame.useLodRange ? mesh.indexBuffer : mesh.shadowDrawBuffer();
-            if (ib !is boundIndex) {
-                wgpuRenderPassEncoderSetIndexBuffer(pass, ib, mesh.indexFormat, 0,
-                    lodSame.useLodRange ? mesh.indexBufSize : mesh.shadowDrawBytes());
-                boundIndex = ib;
-            }
-            wgpuRenderPassEncoderDrawIndexed(pass, lodSame.count, run.count, lodSame.first, 0, run.firstInstance);
-            s.frameStats.shadowDrawCalls++;
-            s.frameStats.shadowStaticInstancesDrawn += run.count;
-            continue;
-        }
-        boundGroup = run.group;
-        masked = bindShadowCaster(s, pass, mesh.vertexStride, *mat, casterDoubleSided(*mesh, *mat), dynOffset,
-                                  groupZeroIsSurface);
-        wgpuRenderPassEncoderSetVertexBuffer(pass, 0, mesh.vertexBuffer, 0, mesh.vertexBufSize);
-        if (!instancesBound) {
-            wgpuRenderPassEncoderSetVertexBuffer(
-                pass, 1, sib.instanceBuf, 0, sib.instanceCount * TexInstanceData.sizeof);
-            instancesBound = true;
+        if (run.group != boundGroup) {
+            boundGroup = run.group;
+            masked = bindShadowCaster(s, pass, st, mesh.vertexStride, *mat, casterDoubleSided(*mesh, *mat), dynOffset,
+                                      groupZeroIsSurface);
+            st.setVb0(pass, mesh.vertexBuffer, mesh.vertexBufSize);
         }
         ShadowLodDraw lod = mesh.shadowLodDraw(run.lod, masked);
         WGPUBuffer indexBuf = lod.useLodRange ? mesh.indexBuffer : mesh.shadowDrawBuffer();
         ulong indexBytes = lod.useLodRange ? mesh.indexBufSize : mesh.shadowDrawBytes();
-        wgpuRenderPassEncoderSetIndexBuffer(pass, indexBuf, mesh.indexFormat, 0, indexBytes);
-        boundIndex = indexBuf;
+        st.setIb(pass, indexBuf, mesh.indexFormat, indexBytes);
         wgpuRenderPassEncoderDrawIndexed(pass, lod.count, run.count, lod.first, 0, run.firstInstance);
         s.frameStats.shadowDrawCalls++;
         s.frameStats.shadowStaticInstancesDrawn += run.count;
     }
 }
 
-package(engine.scene) void encodeStaticShadowGpu(ref Scene3DState s, WGPURenderPassEncoder pass, ref StaticInstanceBuffer sib,
+package(engine.scene) void encodeStaticShadowGpu(ref Scene3DState s, WGPURenderPassEncoder pass, ref ShadowPassState st,
+                                                 ref StaticInstanceBuffer sib,
                                                  uint view, uint dynOffset) nothrow @nogc @trusted {
     auto d = &sib.gpuData;
     bool groupZeroIsSurface = false;
     scope(exit) if (groupZeroIsSurface)
-        wgpuRenderPassEncoderSetBindGroup(pass, 0, s.shadowVpBg, 1, &dynOffset);
-    wgpuRenderPassEncoderSetVertexBuffer(pass, 1, d.views[view].visible, 0,
-        sib.instanceCount * TexInstanceData.sizeof);
-    uint boundStride = uint.max, boundFormat = uint.max;
+        st.setBg0(pass, s.shadowVpBg, dynOffset);
+    st.setVb1(pass, d.views[view].visible, sib.instanceCount * TexInstanceData.sizeof);
     size_t i = 0;
     while (i < d.order.length) {
         immutable gi = d.order[i];
@@ -565,22 +606,16 @@ package(engine.scene) void encodeStaticShadowGpu(ref Scene3DState s, WGPURenderP
             count += d.groups[gj].lodLevels > 1 ? d.groups[gj].lodLevels : 1;
         }
         if (table) {
-            wgpuRenderPassEncoderSetBindGroup(pass, 0, s.shadowSurfaceBg, 1, &dynOffset);
-            wgpuRenderPassEncoderSetBindGroup(pass, 1, tableBg, 0, null);
-            wgpuRenderPassEncoderSetPipeline(pass, tablePipe);
+            st.setBg0(pass, s.shadowSurfaceBg, dynOffset);
+            st.setBg1(pass, tableBg);
+            st.setPipeline(pass, tablePipe);
             groupZeroIsSurface = true;
         } else {
-            bindShadowCaster(s, pass, mesh.vertexStride, *mat, ds, dynOffset, groupZeroIsSurface);
+            bindShadowCaster(s, pass, st, mesh.vertexStride, *mat, ds, dynOffset, groupZeroIsSurface);
         }
         immutable si = MeshPool.strideIndex(mesh.vertexStride), fi = MeshPool.formatIndex(mesh.indexFormat);
-        if (si != boundStride) {
-            wgpuRenderPassEncoderSetVertexBuffer(pass, 0, d.pool.vertices[si], 0, d.pool.vertexBytes[si]);
-            boundStride = si;
-        }
-        if (fi != boundFormat) {
-            wgpuRenderPassEncoderSetIndexBuffer(pass, d.pool.indices[fi], mesh.indexFormat, 0, d.pool.indexBytes[fi]);
-            boundFormat = fi;
-        }
+        st.setVb0(pass, d.pool.vertices[si], d.pool.vertexBytes[si]);
+        st.setIb(pass, d.pool.indices[fi], mesh.indexFormat, d.pool.indexBytes[fi]);
         wgpuRenderPassEncoderMultiDrawIndexedIndirect(pass, d.views[view].args,
             first * cast(ulong) INDIRECT_STRIDE, count);
         s.frameStats.shadowDrawCalls++;

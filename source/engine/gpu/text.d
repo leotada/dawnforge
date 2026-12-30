@@ -358,7 +358,10 @@ struct TextRenderer {
     /// Draw a text string at pixel position (x, y) using a FrameContext.
     void drawText(ref FrameContext frame, scope const(char)[] text,
                   float x, float y, int scale = 2) nothrow @nogc {
-        if (frame.valid) drawText(frame.pass, text, x, y, scale);
+        if (frame.valid) {
+            drawText(frame.pass, text, x, y, scale);
+            frame.resetPassState();
+        }
     }
 
     /// Draw a text string at pixel position (x, y) using the given render pass.

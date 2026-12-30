@@ -21,6 +21,8 @@ import engine.gpu.renderer : FrameContext, Renderer, SnapshotParts;
 import engine.gpu.shader : createShaderModule;
 import engine.gpu.shaders : waterSimCsShaderSource, waterSurfaceShaderSource;
 import engine.graphics.types : TexVert;
+import engine.math.bounds : Aabb;
+import engine.math.vec : Vec3;
 import engine.scene.camera : Camera;
 import engine.scene.scene3d_textured : Scene3DTextured;
 import engine.water.query : WaterSurfacePoint, waterBodyContains, waterSurfaceAt;
@@ -348,8 +350,16 @@ struct WaterRenderer {
         auto z = profileZone!"water.draw"();
         auto g = gpuFrameScope!"gpu.water"(frame);
         bool any, needSnapshot;
-        foreach (ref s; slots) {
+        const fr = scene.frustum();
+        bool[MAX_WATER_BODIES] bodyVis;
+        foreach (i, ref s; slots) {
             if (!s.used) continue;
+            immutable Aabb box = Aabb(
+                Vec3(s.desc.centerX - s.desc.halfExtent, s.desc.level - 4.0f, s.desc.centerZ - s.desc.halfExtent),
+                Vec3(s.desc.centerX + s.desc.halfExtent, s.desc.level + 4.0f, s.desc.centerZ + s.desc.halfExtent),
+            );
+            if (!fr.intersectsAabb(box)) continue;
+            bodyVis[i] = true;
             any = true;
             if (s.desc.has(WaterFeature.refraction) || s.desc.has(WaterFeature.ssr)) needSnapshot = true;
         }
@@ -371,8 +381,8 @@ struct WaterRenderer {
         frame.setPipeline(surfacePipe);
         frame.setBindGroup(0, scene.frameGroup());
         frame.setBindGroup(2, scene.iblGroup());
-        foreach (ref s; slots) {
-            if (!s.used) continue;
+        foreach (i, ref s; slots) {
+            if (!bodyVis[i]) continue;
             bindSurface(s, colorView, depthView);
             frame.setBindGroup(1, s.surfaceBg[s.ping]);
             frame.setVertexBuffer(0, s.vbuf, s.vSize);

@@ -171,6 +171,7 @@ struct SkinnedRenderer {
         wgpuRenderPassEncoderSetVertexBuffer(frame.pass, 0, vertexBuf, 0, ulong.max);
         wgpuRenderPassEncoderSetIndexBuffer(frame.pass, indexBuf, WGPUIndexFormat.uint32, 0, ulong.max);
         wgpuRenderPassEncoderDrawIndexed(frame.pass, indexCount, 1, 0, 0, 0);
+        frame.resetPassState();
     }
 
     void destroy() @trusted nothrow @nogc {

@@ -3,6 +3,7 @@ module engine.gpu.renderer;
 
 import bindings.wgpu;
 import engine.gpu.context;
+import engine.gpu.frame_state : RenderPassState;
 import engine.gpu.gtao : AoSettings, GtaoPass;
 import engine.gpu.volumetric : VolumetricPass, VolumetricSettings;
 import engine.scene.camera : Camera;
@@ -739,6 +740,7 @@ struct Renderer {
         passDesc.colorAttachments     = &colorAtt;
 
         frame.pass = wgpuCommandEncoderBeginRenderPass(frame.encoder, &passDesc);
+        frame.resetPassState();
         uiGpuScope = gpuPassBegin!"gpu.ui"(frame.pass); // ended in endFrame, same pass
         frame.postResolved = true;
     }
@@ -888,7 +890,11 @@ struct FrameContext {
     private bool           hasViewport = false;
     private float[4]       viewportRect;
     private uint[2]        viewportTarget;
+    private RenderPassState passState;
     WGPUSurfaceGetCurrentTextureStatus acquireStatus;
+
+    /// Clear cached render-pass bindings (call after raw `frame.pass` state mutations).
+    void resetPassState() nothrow @nogc { passState.reset(); }
 
     /// Active viewport rectangle `(x, y, w, h)` in pixels, or the full HDR scene target.
     package(engine) float[4] activeViewportRect() const nothrow @nogc {
@@ -904,6 +910,7 @@ struct FrameContext {
         wgpuRenderPassEncoderEnd(pass);
         wgpuRenderPassEncoderRelease(pass);
         pass = null;
+        passState.reset();
     }
 
     /// Reopen the HDR scene pass with `loadOp = load` after `suspendScenePass`.
@@ -927,6 +934,7 @@ struct FrameContext {
         passDesc.colorAttachments     = &colorAtt;
         passDesc.depthStencilAttachment = &depthAtt;
         pass = wgpuCommandEncoderBeginRenderPass(encoder, &passDesc);
+        passState.reset();
         // A new pass starts with a full-target viewport: restore the panel
         // rectangle (editor viewport, split screen) set before the suspend.
         if (hasViewport)
@@ -956,19 +964,23 @@ struct FrameContext {
     }
 
     void setPipeline(WGPURenderPipeline pipeline) nothrow @nogc @trusted {
-        wgpuRenderPassEncoderSetPipeline(pass, pipeline);
+        if (passState.shouldSetPipeline(pipeline))
+            wgpuRenderPassEncoderSetPipeline(pass, pipeline);
     }
 
     void setBindGroup(uint group, WGPUBindGroup bg) nothrow @nogc @trusted {
-        wgpuRenderPassEncoderSetBindGroup(pass, group, bg, 0, null);
+        if (passState.shouldSetBindGroup(group, bg))
+            wgpuRenderPassEncoderSetBindGroup(pass, group, bg, 0, null);
     }
 
     void setVertexBuffer(uint slot, WGPUBuffer buf, ulong size, ulong offset = 0) nothrow @nogc @trusted {
-        wgpuRenderPassEncoderSetVertexBuffer(pass, slot, buf, offset, size);
+        if (passState.shouldSetVertexBuffer(slot, buf, size, offset))
+            wgpuRenderPassEncoderSetVertexBuffer(pass, slot, buf, offset, size);
     }
 
     void setIndexBuffer(WGPUBuffer buf, WGPUIndexFormat fmt, ulong size, ulong offset = 0) nothrow @nogc @trusted {
-        wgpuRenderPassEncoderSetIndexBuffer(pass, buf, fmt, offset, size);
+        if (passState.shouldSetIndexBuffer(buf, fmt, size, offset))
+            wgpuRenderPassEncoderSetIndexBuffer(pass, buf, fmt, offset, size);
     }
 
     /// Non-indexed draw (fullscreen triangles, procedural geometry).

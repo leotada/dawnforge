@@ -157,6 +157,7 @@ struct GizmoRenderer {
             wgpuRenderPassEncoderSetBindGroup(frame.pass, 0, bindGroup, 0, null);
             wgpuRenderPassEncoderSetVertexBuffer(frame.pass, 0, triVertexBuf, 0, triBytes);
             wgpuRenderPassEncoderDraw(frame.pass, cast(uint) triVertCount, 1, 0, 0);
+            frame.resetPassState();
         }
 
         if (vertCount > 0) {
@@ -167,6 +168,7 @@ struct GizmoRenderer {
             wgpuRenderPassEncoderSetBindGroup(frame.pass, 0, bindGroup, 0, null);
             wgpuRenderPassEncoderSetVertexBuffer(frame.pass, 0, vertexBuf, 0, byteCount);
             wgpuRenderPassEncoderDraw(frame.pass, cast(uint) vertCount, 1, 0, 0);
+            frame.resetPassState();
         }
     }
 

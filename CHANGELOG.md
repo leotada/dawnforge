@@ -18,6 +18,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Changed
 
+- Added per-render-pass state caching (`RenderPassState` in `engine.gpu.frame_state`, wired into `FrameContext`) and `ShadowPassState` caching + 3-bucket caster ordering in `engine.scene.textured.shadows`, state-sorted opaque/SSR batch emission and `softDepthReady` reuse in `engine.scene.textured.draw`, and frustum culling in `engine.water.renderer` to skip `snapshotOpaque` and draws when no water body is visible.
 - Made `AudioMixer.isPlaying(VoiceId)` (`engine.audio.engine`) lock-free using an atomic generation mirror (`playingGen`), avoiding `SDL_LockAudioStream` mutex contention with the OS audio callback thread.
 - Upgraded procedural sky clouds (`assets/shaders/common/sky_eval.wgsl`) with curved-earth shell projection, normalized 4-octave cumulus/stratocumulus shaping with edge erosion and thickness output, 1-tap directional sun shadowing, forward-scatter silver lining, and a subtle high-altitude cirrus layer (zero cost and unchanged output when `cloudCoverage == 0`). Added the `clouds` render check (`source/demo/render_checks/particles_sky.d`).
 - Parallelized `buildAssetPak` / `buildAssetPakCached` (`engine.assets.pak_build`) with largest-first scheduling, per-worker `ZstdCompressor` reuse, `O(N)` duplicate hash detection, and 64-bit word XOR in `pakCrypt` (`engine.assets.pak`).
