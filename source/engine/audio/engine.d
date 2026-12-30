@@ -16,19 +16,13 @@ import engine.core.gc : gcExcludeCurrentThread, gcIncludeCurrentThread, gcIsThre
 @safe:
 
 /// Exclude the calling audio or real-time streaming thread from GC STW pause handshakes.
-void excludeAudioThreadFromGc() nothrow @nogc {
-    gcExcludeCurrentThread();
-}
+void excludeAudioThreadFromGc() nothrow @nogc { gcExcludeCurrentThread(); }
 
 /// Re-include the calling audio thread in GC STW pause handshakes.
-void includeAudioThreadInGc() nothrow @nogc {
-    gcIncludeCurrentThread();
-}
+void includeAudioThreadInGc() nothrow @nogc { gcIncludeCurrentThread(); }
 
 /// Check if the calling thread is currently excluded from GC pauses.
-bool isAudioThreadExcludedFromGc() nothrow @nogc {
-    return gcIsThreadExcluded();
-}
+bool isAudioThreadExcludedFromGc() nothrow @nogc { return gcIsThreadExcluded(); }
 
 /// Bus groups for independent volume mixing and per-bus DSP processing.
 enum AudioBus : ubyte {
@@ -80,6 +74,8 @@ private struct MixerVoice {
     bool paused = false;
     bool active = false;
     uint generation = 1;
+    /// Lock-free mirror of active unpaused generation (`0` when stopped/paused), read by `isPlaying`.
+    shared(uint) playingGen = 0;
 
     bool hasDsp = false;
     DspChain dsp;
@@ -132,6 +128,7 @@ private float readSampleNorm(const(ubyte)* data, SDL_AudioFormat fmt,
 
 /// Free the slot. The generation changes whichever way the voice ends, so its `VoiceId` cannot reach the next one.
 private void resetVoice(ref MixerVoice v) nothrow @nogc {
+    atomicStore!(MemoryOrder.rel)(v.playingGen, 0u);
     v.active = false;
     v.generation++;
     if (v.generation == 0) v.generation = 1;
@@ -535,6 +532,7 @@ struct AudioMixer {
                 v.stopAfterFade = false;
                 v.generation = gen;
                 v.active = true;
+                atomicStore!(MemoryOrder.rel)(v.playingGen, gen);
                 return (cast(VoiceId) gen << 32) | cast(VoiceId)(i + 1);
             }
         }
@@ -592,6 +590,7 @@ struct AudioMixer {
                 v.stopAfterFade = false;
                 v.generation = gen;
                 v.active = true;
+                atomicStore!(MemoryOrder.rel)(v.playingGen, gen);
                 return (cast(VoiceId) gen << 32) | cast(VoiceId)(i + 1);
             }
         }
@@ -682,7 +681,10 @@ struct AudioMixer {
         SDL_LockAudioStream(stream);
         scope(exit) SDL_UnlockAudioStream(stream);
         auto v = &state.voices[idx];
-        if (v.active && v.generation == gen) v.paused = paused;
+        if (v.active && v.generation == gen) {
+            v.paused = paused;
+            atomicStore!(MemoryOrder.rel)(v.playingGen, paused ? 0u : gen);
+        }
     }
 
     void setVolume(VoiceId id, float volume) @trusted nothrow @nogc {
@@ -782,14 +784,11 @@ struct AudioMixer {
         if (v.active && v.generation == gen) v.pan = pan < -1.0f ? -1.0f : (pan > 1.0f ? 1.0f : pan);
     }
 
-    bool isPlaying(VoiceId id) @trusted nothrow @nogc {
+    bool isPlaying(VoiceId id) const @trusted nothrow @nogc {
         if (!isReady) return false;
         uint idx, gen;
         if (!resolveVoice(id, idx, gen)) return false;
-        SDL_LockAudioStream(stream);
-        scope(exit) SDL_UnlockAudioStream(stream);
-        auto v = &state.voices[idx];
-        return v.active && v.generation == gen && !v.paused;
+        return atomicLoad!(MemoryOrder.acq)(state.voices[idx].playingGen) == gen;
     }
 
     /// Set overall master hardware output gain (default `1.0`).
