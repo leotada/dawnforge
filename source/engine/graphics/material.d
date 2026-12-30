@@ -79,6 +79,11 @@ struct Material {
     /// True when the material uses refractive transmission (`transmissionWeight > 0`
     /// or `MaterialFlags.transmission`); routed into the post-snapshot back-to-front pass.
     bool transmissive = false;
+    /// True when a transmissive material needs the blurred opaque mip pyramid (`roughness > 0.25`
+    /// or textured roughness); smooth glass only samples mip 0 (`SnapshotParts.colorAndDepth`).
+    bool roughTransmissive = false;
+    /// True when `metallicRoughness` and `occlusion` share one packed ORM texture.
+    package(engine) bool ormPacked = false;
     /// True when the material opts into OPBR-9 Screen-Space Reflections (`MaterialFlags.ssr`).
     bool ssr = false;
     /// True when the material fades against the scene depth (`MaterialFlags.soft`).
@@ -137,11 +142,17 @@ struct Material {
         Texture* tr   = layers.transmission !is null ? layers.transmission : &gMaterialDefaults.white;
 
         if (nrm.normalXy) params.flags |= MaterialFlags.normalXy;
+        immutable bool sharedOrm = metallicRoughness !is null && occlusion !is null
+            && metallicRoughness is occlusion;
+        if (sharedOrm) params.flags |= MaterialFlags.ormPacked;
         Material m;
         m.normalXy = (params.flags & MaterialFlags.normalXy) != 0;
         m.thin = (params.flags & MaterialFlags.thin) != 0;
+        m.ormPacked = (params.flags & MaterialFlags.ormPacked) != 0;
         m.transmissive = params.transmissionWeight > 0.0f
                       || (params.flags & MaterialFlags.transmission) != 0;
+        m.roughTransmissive = m.transmissive
+            && (params.specularRoughness > 0.25f || (params.flags & MaterialFlags.metallicRoughness) != 0);
         m.ssr = (params.flags & MaterialFlags.ssr) != 0;
         m.setSpriteFlags(params.flags);
         m.paramsBuf = createUniformBuffer(gpu.getDevice(), MATERIAL_PARAMS_SIZE);
@@ -206,8 +217,12 @@ struct Material {
     /// Upload new PBR params to the material UBO (live editor overrides).
     void updateParams(ref GpuContext gpu, MaterialParams params) nothrow @nogc @trusted {
         if (paramsBuf is null) return;
+        if (normalXy) params.flags |= MaterialFlags.normalXy;
+        if (ormPacked) params.flags |= MaterialFlags.ormPacked;
         transmissive = params.transmissionWeight > 0.0f
                     || (params.flags & MaterialFlags.transmission) != 0;
+        roughTransmissive = transmissive
+            && (params.specularRoughness > 0.25f || (params.flags & MaterialFlags.metallicRoughness) != 0);
         ssr = (params.flags & MaterialFlags.ssr) != 0;
         setSpriteFlags(params.flags);
         updateBuffer(gpu.getQueue(), paramsBuf, (&params)[0 .. 1]);

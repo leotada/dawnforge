@@ -160,6 +160,11 @@ package(engine) struct BatchMap {
     }
 }
 
+package(engine.scene) struct OpaqueSortKey {
+    ulong key;
+    uint idx;
+}
+
 package(engine.scene) struct Scene3DState {
     Pipeline3D pipeline;
     WGPUBuffer frameUniformBuf;
@@ -275,6 +280,7 @@ package(engine.scene) struct Scene3DState {
     Batch[] batches;
     PodBuffer!uint sortOrder;
     PodBuffer!float sortFarthest;
+    PodBuffer!OpaqueSortKey opaqueSortKeys;
     uint batchCount = 0;
     uint batchPeak = 0;
     uint batchGrowths = 0;

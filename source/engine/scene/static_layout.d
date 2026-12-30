@@ -36,6 +36,7 @@ struct StaticInstanceDesc {
 struct StaticGroup {
     uint mesh;
     uint material;
+    float minDistance = 0;
     float maxDistance = 0;
     float minPixelSize = 0;
     ubyte lodLevels;

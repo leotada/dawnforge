@@ -228,20 +228,20 @@ package(engine.scene) void endScene(ref Scene3DState s, ref FrameContext frame) 
         }
         static if (pass == 0 || pass == 1) {
             if (orderCount > 1) {
-                s.sortOrder[0 .. orderCount].sort!((ai, bi) {
-                    const a = &s.batches[ai];
-                    const b = &s.batches[bi];
-                    immutable int as = a.skinnedMesh !is null ? 1 : 0;
-                    immutable int bs = b.skinnedMesh !is null ? 1 : 0;
-                    if (as != bs) return as < bs;
-                    if (a.material.surfaceShader != b.material.surfaceShader)
-                        return a.material.surfaceShader < b.material.surfaceShader;
-                    immutable auto abg = cast(size_t) a.material.bindGroup;
-                    immutable auto bbg = cast(size_t) b.material.bindGroup;
-                    if (abg != bbg) return abg < bbg;
-                    return as ? (cast(size_t) a.skinnedMesh < cast(size_t) b.skinnedMesh)
-                              : (cast(size_t) a.mesh < cast(size_t) b.mesh);
-                });
+                auto keys = s.opaqueSortKeys[0 .. orderCount];
+                foreach (k; 0 .. orderCount) {
+                    immutable uint idx = s.sortOrder[k];
+                    const b = &s.batches[idx];
+                    immutable ulong sk = b.skinnedMesh !is null ? 1UL : 0UL;
+                    immutable ulong sh = cast(ulong)(b.material.surfaceShader & 0x7FFFu);
+                    immutable ulong bg = (cast(ulong) cast(size_t) b.material.bindGroup >> 4) & 0xFFFFUL;
+                    immutable ulong mp = (cast(ulong) cast(size_t)(sk ? cast(const(void)*) b.skinnedMesh
+                                                                      : cast(const(void)*) b.mesh) >> 4) & 0xFFFF_FFFFUL;
+                    keys[k] = OpaqueSortKey((sk << 63) | (sh << 48) | (bg << 32) | mp, idx);
+                }
+                keys.sort!((a, b) => a.key < b.key);
+                foreach (k; 0 .. orderCount)
+                    s.sortOrder[k] = keys[k].idx;
             }
         }
         if (pass == 1 && orderCount > 0 && frame.owner !is null) {
@@ -255,14 +255,18 @@ package(engine.scene) void endScene(ref Scene3DState s, ref FrameContext frame) 
         } else if (pass == 2) {
             s.sortOrder[0 .. orderCount].sort!((x, y) => s.sortFarthest[x] > s.sortFarthest[y]);
             bool hasTransmissive = false;
+            bool needTransmissiveMips = false;
             foreach (idx; s.sortOrder[0 .. orderCount]) {
                 if (s.batches[idx].material.transmissive) {
                     hasTransmissive = true;
-                    break;
+                    if (s.batches[idx].material.roughTransmissive)
+                        needTransmissiveMips = true;
                 }
             }
             if (hasTransmissive && frame.owner !is null && (!snapshotTaken || sceneDirtySinceSnapshot)) {
-                frame.owner.snapshotOpaque(frame);
+                immutable parts = (snapshotTaken && !needTransmissiveMips)
+                    ? SnapshotParts.colorAndDepth : SnapshotParts.all;
+                frame.owner.snapshotOpaque(frame, parts);
                 snapshotTaken = true;
                 sceneDirtySinceSnapshot = false;
                 setSceneSnapshotViews(s, frame.owner.opaqueColorView(), frame.owner.opaqueDepthView());

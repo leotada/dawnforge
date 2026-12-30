@@ -76,6 +76,7 @@ package(engine.scene) void reserveBatches(ref Scene3DState s, size_t cap) nothro
     s.batches = p[0 .. cap];
     s.sortOrder.resize(cap);
     s.sortFarthest.resize(cap);
+    s.opaqueSortKeys.resize(cap);
     s.batchMap.reserve(cap);
     foreach (i, ref b; s.batches[0 .. s.batchCount]) {
         immutable meshKey = b.skinnedMesh !is null
@@ -93,6 +94,7 @@ package(engine.scene) void releaseBatches(ref Scene3DState s) nothrow @nogc @tru
     s.batchCount = 0;
     s.sortOrder.release();
     s.sortFarthest.release();
+    s.opaqueSortKeys.release();
     s.batchMap.release();
 }
 

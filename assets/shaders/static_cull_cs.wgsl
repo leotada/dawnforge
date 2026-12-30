@@ -29,7 +29,7 @@ struct Meta { center: vec3<f32>, scale: f32, extents: vec3<f32>, radius: f32 }
 
 struct Group {
     first: u32, count: u32, firstBlock: u32, blockCount: u32,
-    firstArg: u32, lodLevels: u32, baseVertex: u32, pad: u32,
+    firstArg: u32, lodLevels: u32, baseVertex: u32, minDistance: f32,
     maxDistance: f32, minPixels: f32, meshScale: f32, displacement: f32,
     errors: array<vec4<f32>, 2>,
     // (first index, index count) per LOD
@@ -80,6 +80,8 @@ fn classify(g: u32, m: Meta) -> u32 {
     if ((view.flags.x & FLAG_DISTANCE) != 0u) {
         let maxDistance = groups[g].maxDistance;
         if (maxDistance > 0.0 && d > maxDistance) { return LOD_CULLED; }
+        let minDistance = groups[g].minDistance;
+        if (minDistance > 0.0 && d + m.radius < minDistance) { return LOD_CULLED; }
         let minPixels = groups[g].minPixels;
         if (minPixels > 0.0 && d > m.radius && pixels(2.0 * m.radius, d) < minPixels) { return LOD_CULLED; }
     }

@@ -233,9 +233,14 @@ package(engine.scene) void renderShadowsImpl(ref Scene3DState s, ref FrameContex
         s.casterRanges.resize(MAX_SHADOW_PASS_SLOTS * s.batchCount);
         if (cascadeCount > 0) {
             uint[MAX_CASCADES] slots;
-            foreach (c; 0 .. cascadeCount) slots[c] = c;
+            float[MAX_CASCADES] minRadii = 0;
+            foreach (c; 0 .. cascadeCount) {
+                slots[c] = c;
+                minRadii[c] = c == 0 ? 0.0f : s.cascadeSet.texelWorld[c] * 1.35f;
+            }
             gatherLocalCasters(s, slots[0 .. cascadeCount], Vec3(0, 0, 0), 0,
-                               s.cascadeReceiverCulling ? s.cascadeReceivers[0 .. cascadeCount] : null);
+                               s.cascadeReceiverCulling ? s.cascadeReceivers[0 .. cascadeCount] : null,
+                               minRadii[0 .. cascadeCount]);
         }
         foreach (i; 0 .. s.frameData.pointCount) {
             immutable int slot = s.pointLightsStaging[i].shadowSlot;

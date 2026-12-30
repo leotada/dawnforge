@@ -188,12 +188,14 @@ uint[4] partitionByClass(TexInstanceData[] items, scope const(ubyte)[] classes,
     return counts;
 }
 
-/// Cull `items` for the shadow views of one local light.
+/// Cull `items` for the shadow views of one local light or CSM cascades.
+/// `minRadii[k]` (optional) drops sub-texel casters in far cascades and skips far skinned sub-meshes.
 void gatherLightCasters(scope const(TexInstanceData)[] items, BoundingSphere localSphere,
                         Vec3 lightPos, float range, scope const(Frustum)[] views,
                         ref PodBuffer!TexInstanceData staging, scope CasterRange[] outRanges,
                         ref PodBuffer!uint candScratch, ref PodBuffer!BoundingSphere sphereScratch,
-                        bool isSkinned = false, scope const(ReceiverCull)[] receivers = null) nothrow @nogc {
+                        bool isSkinned = false, scope const(ReceiverCull)[] receivers = null,
+                        scope const(float)[] minRadii = null) nothrow @nogc {
     assert(outRanges.length >= views.length);
     candScratch.clear();
     sphereScratch.clear();
@@ -212,9 +214,15 @@ void gatherLightCasters(scope const(TexInstanceData)[] items, BoundingSphere loc
     }
     foreach (k, ref f; views) {
         immutable first = cast(uint) staging.length;
+        immutable float minR = k < minRadii.length ? minRadii[k] : 0.0f;
+        if (isSkinned && minR > 0.20f) {
+            outRanges[k] = CasterRange(first, 0, false);
+            continue;
+        }
         immutable bool rc = receivers.length > k;
         foreach (c, idx; candScratch[]) {
             immutable sp = sphereScratch[c];
+            if (minR > 0.0f && sp.radius < minR) continue;
             if (!f.intersectsSphere(sp)) continue;
             if (rc && !receivers[k].keeps(Aabb(sp.center - Vec3(sp.radius, sp.radius, sp.radius),
                                                sp.center + Vec3(sp.radius, sp.radius, sp.radius))))

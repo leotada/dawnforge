@@ -63,7 +63,7 @@ struct Renderer {
     private WGPUTextureFormat surfaceFormat;
     private RendererCapture capture;
     // Lazy opt-in opaque snapshot (HDR color pyramid + depth32Float resolve for water/transmission).
-    private enum uint OPAQUE_COLOR_MIPS = 5;
+    private enum uint OPAQUE_COLOR_MIPS = 4;
     private bool snapshotActive = false;
     private uint opaqueMipCount = 0;
     private WGPUTexture        opaqueColorTex;

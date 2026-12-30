@@ -76,7 +76,8 @@ package(engine.scene) bool passesDistanceCull(ref const Scene3DState s, Bounding
 }
 
 package(engine.scene) void gatherLocalCasters(ref Scene3DState s, scope const(uint)[] slots, Vec3 lightPos, float range,
-                                              scope const(ReceiverCull)[] receivers = null) nothrow @nogc {
+                                              scope const(ReceiverCull)[] receivers = null,
+                                              scope const(float)[] minRadii = null) nothrow @nogc {
     Frustum[6] views;
     foreach (k, slot; slots) {
         Mat4 vp;
@@ -97,7 +98,7 @@ package(engine.scene) void gatherLocalCasters(ref Scene3DState s, scope const(ui
         immutable localSphere = b.mesh !is null ? b.mesh.localSphere : BoundingSphere.init;
         gatherLightCasters(b.instances[], localSphere, lightPos, range, views[0 .. slots.length],
                            s.casterStaging, ranges[0 .. slots.length], s.casterCandidates, s.casterSpheres,
-                           b.skinnedMesh !is null, receivers);
+                           b.skinnedMesh !is null, receivers, minRadii);
         foreach (k, slot; slots) s.casterRanges[slot * s.batchCount + bi] = ranges[k];
     }
 }

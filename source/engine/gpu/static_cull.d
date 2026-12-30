@@ -75,7 +75,8 @@ struct CullMeta {
 /// GPU mirror of WGSL `Group`.
 struct CullGroup {
     uint first, count, firstBlock, blockCount;
-    uint firstArg, lodLevels, baseVertex, pad;
+    uint firstArg, lodLevels, baseVertex;
+    float minDistance = 0;
     float maxDistance = 0, minPixels = 0, meshScale = 1, displacement = 0;
     float[8] errors = 0;
     uint[2][8] color;
@@ -85,7 +86,7 @@ static assert(CullBlock.sizeof == 16 && CullMeta.sizeof == 32 && CullGroup.sizeo
 static assert(isPod!CullBlock && isPod!CullMeta && isPod!CullGroup);
 
 /// Most blocks of one culling group part (`cs_sum` runs one workgroup per part).
-enum uint STATIC_CULL_PART_BLOCKS = 64;
+enum uint STATIC_CULL_PART_BLOCKS = 512;
 
 /// Cut groups longer than `STATIC_CULL_PART_BLOCKS` blocks. `order` then lists parts
 /// instead of groups and `partGroup` maps each part to its group.
@@ -589,16 +590,17 @@ CullMeta cullMetaOf(BoundingSphere world, float scale) pure nothrow @nogc {
 }
 
 @("staticCull.parts") @safe unittest {
+    enum uint partMax = STATIC_CULL_PART_BLOCKS * STATIC_CULL_BLOCK;
     CullGroup[2] g;
-    g[0].count = 10000;
+    g[0].count = partMax * 2 + 1808;
     g[0].firstArg = 7;
-    g[1].first = 10000;
+    g[1].first = g[0].count;
     g[1].count = 10;
     uint[] order = [1, 0], map;
     auto p = splitCullGroups(g[], order, map);
     assert(p.length == 4 && map == [0, 0, 0, 1] && order == [3, 0, 1, 2]);
-    assert(p[0].first == 0 && p[0].count == 4096 && p[1].first == 4096 && p[2].first == 8192 && p[2].count == 1808);
-    assert(p[3].first == 10000 && p[3].count == 10);
+    assert(p[0].first == 0 && p[0].count == partMax && p[1].first == partMax && p[2].first == partMax * 2 && p[2].count == 1808);
+    assert(p[3].first == g[0].count && p[3].count == 10);
     foreach (ref x; buildCullBlocks(p)) assert(x.count > 0);
     foreach (ref x; p) assert(x.blockCount <= STATIC_CULL_PART_BLOCKS);
 }

@@ -131,6 +131,8 @@ fn objectUvOffset(model: mat4x4<f32>) -> vec2<f32> {
 }
 /// Thin-walled materials keep the full back-face shadow lookup (`MaterialFlags.fullBackShadow`).
 const FLAG_FULL_BACK_SHADOW: u32 = 16777216u;
+/// Ambient occlusion lives in the R channel of `mrMap` (packed ORM); skips duplicate `occlusionMap` reads.
+const FLAG_ORM_PACKED: u32 = 33554432u;
 
 fn engineDissolveHash(p: vec3<f32>) -> f32 {
     let q = fract(p * 0.3183099 + vec3<f32>(0.1)) * 17.0;
@@ -776,8 +778,10 @@ fn evalSpotOpenPbr(baseIn: OpenPbrEvalInput, worldPos: vec3<f32>, N: vec3<f32>, 
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let flipbook = SPRITE_FEATURES && (mat.flags & FLAG_FLIPBOOK) != 0u;
     // Hex-tiling (`MaterialFlags.antiTiling`): three reads of albedo, metal-roughness, normal and
-    // occlusion; the other maps keep one read.
-    let hexOn = !flipbook && (mat.flags & FLAG_ANTI_TILING) != 0u;
+    // occlusion within 85 m (past 85 m mipmaps already hide tiling repetition; `textureSampleGrad`
+    // keeps derivatives valid across non-uniform camera-distance flow).
+    let camDist = length(frame.cameraPos - in.worldPos);
+    let hexOn = !flipbook && (mat.flags & FLAG_ANTI_TILING) != 0u && camDist < 85.0;
     let uvDx = dpdx(in.uv);
     let uvDy = dpdy(in.uv);
     let posDx = dpdx(in.worldPos);
@@ -797,7 +801,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         hw = hexWeights(ht, ar.r0.rgb, ar.r1.rgb, ar.r2.rgb, mat.antiTilingContrast);
         albedoSample = hexBlend(ar, hw);
     } else {
-        albedoSample = textureSample(albedoMap, texSampler, in.uv);
+        albedoSample = textureSampleGrad(albedoMap, texSampler, in.uv, uvDx, uvDy);
     }
     var baseColor = albedoSample.rgb * mat.baseColor * in.tint * mat.baseWeight;
     // Instance tint alpha scales opacity (particle fade); 1 for stock draws.
@@ -806,12 +810,12 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     //#VC surfaceOpacity *= in.vertexColor.a;
     var metalness = mat.baseMetalness;
     var roughness = mat.specularRoughness;
+    var mr = vec4<f32>(1.0, 1.0, 0.0, 1.0);
     if ((mat.flags & FLAG_MR) != 0u) {
-        var mr: vec4<f32>;
         if (hexOn) {
             mr = hexBlend(hexSample(mrMap, texSampler, ht, uvDx, uvDy), hw);
         } else {
-            mr = textureSample(mrMap, texSampler, in.uv);
+            mr = textureSampleGrad(mrMap, texSampler, in.uv, uvDx, uvDy);
         }
         roughness = clamp(roughness * mr.g, 0.04, 1.0);
         metalness = clamp(metalness * mr.b, 0.0, 1.0);
@@ -832,7 +836,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
             // MikkTSpace bitangent runs along -V. Rebuilt in [0, 1] so the decode below stays shared.
             nTexel = hexBlendNormal(hexSample(normalMap, texSampler, ht, uvDx, uvDy), ht, hw, true) * 0.5 + 0.5;
         } else {
-            nTexel = textureSample(normalMap, texSampler, in.uv).xyz;
+            nTexel = textureSampleGrad(normalMap, texSampler, in.uv, uvDx, uvDy).xyz;
         }
         var nSample = nTexel * 2.0 - 1.0;
         if (NORMAL_XY) {
@@ -846,10 +850,12 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
 
     var ao = 1.0;
     if ((mat.flags & FLAG_AO) != 0u) {
-        if (hexOn) {
+        if ((mat.flags & FLAG_ORM_PACKED) != 0u && (mat.flags & FLAG_MR) != 0u) {
+            ao = mr.r;
+        } else if (hexOn) {
             ao = hexBlend(hexSample(occlusionMap, texSampler, ht, uvDx, uvDy), hw).r;
         } else {
-            ao = textureSample(occlusionMap, texSampler, in.uv).r;
+            ao = textureSampleGrad(occlusionMap, texSampler, in.uv, uvDx, uvDy).r;
         }
     }
 

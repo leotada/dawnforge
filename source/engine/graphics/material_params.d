@@ -71,6 +71,10 @@ enum MaterialFlags : uint {
     /// cascades and the shadow-map thickness). By default a thin wall takes one
     /// filtered shadow tap for its back side and the material thickness.
     fullBackShadow     = 1 << 24,
+    /// Ambient occlusion lives in the R channel of `metallicRoughness` (packed ORM
+    /// texture), so `occlusionMap` does not need a duplicate sample. Set automatically
+    /// by `Material.create` when `metallicRoughness is occlusion`.
+    ormPacked          = 1 << 25,
 }
 
 /// Canonical OpenPBR Surface v1.1 + OPBR-6/7/8 uniform block matching WGSL `MaterialParams` (256 bytes = 16 × vec4<f32>).

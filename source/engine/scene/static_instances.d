@@ -132,6 +132,7 @@ size_t collectVisibleRuns(const(StaticGroup)[] groups, const(StaticRange)[] rang
         immutable d = distanceToAabb(view.cameraPos, r.bounds);
         if (view.distanceCull) {
             if (g.maxDistance > 0 && d > g.maxDistance) continue;
+            if (g.minDistance > 0 && d + r.maxRadius < g.minDistance) continue;
             if (g.minPixelSize > 0 && d > r.maxRadius
                     && projectedPixels(2 * r.maxRadius, d, view.fovY, view.screenHeight) < g.minPixelSize)
                 continue;
@@ -286,6 +287,7 @@ struct StaticInstanceBuffer {
         auto slot = gpuData.pool.slots[g.mesh];
         t.lodLevels = g.lodLevels;
         t.baseVertex = slot.baseVertex;
+        t.minDistance = g.minDistance;
         t.maxDistance = g.maxDistance;
         t.minPixels = g.minPixelSize;
         t.meshScale = g.lodMeshScale;
@@ -318,6 +320,14 @@ struct StaticInstanceBuffer {
                 g.maxDistance = maxDistance;
                 g.minPixelSize = minPixelSize;
             }
+    }
+
+    /// Near-distance culling for every group of `meshIndex` (0 disables): instances whose
+    /// farthest point is closer than `minDistance` are skipped (ideal for horizon impostors).
+    void setMeshMinDistance(uint meshIndex, float minDistance) nothrow @nogc {
+        foreach (ref g; groups)
+            if (g.mesh == meshIndex)
+                g.minDistance = minDistance;
     }
 
     /// Culling for one group (index in build order of first appearance).
