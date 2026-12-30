@@ -87,14 +87,7 @@ package(engine.scene) void drawMatrix(ref Scene3DState s, ref TexMesh mesh, ref 
     b.instances.put(TexInstanceData(model.m, tint.toArray(), custom, decals));
 }
 
-package(engine.scene) void drawSkinned(ref Scene3DState s, ref SkinnedMesh mesh, ref Material material, Mat4 model, Color4 tint,
-                                       scope const(Mat4)[] palette, BoundingSphere modelPoseSphere,
-                                       float[4] custom = [1.0f, 0.0f, 0.0f, 0.0f],
-                                       DecalReceiver decals = DecalReceiver.init) nothrow @nogc {
-    if (!mesh.valid) return;
-    auto b = findOrAddSkinned(s, mesh, material);
-    if (b is null) return;
-
+package(engine.scene) uint pushSkinPalette(ref Scene3DState s, scope const(Mat4)[] palette) nothrow @nogc {
     immutable size_t need = palette.length > 0 ? palette.length : 1;
     uint palOffset = 0;
     if (s.skinPaletteStaging.length + need <= MAX_SKIN_PALETTE_MATRICES) {
@@ -109,6 +102,18 @@ package(engine.scene) void drawSkinned(ref Scene3DState s, ref SkinnedMesh mesh,
         warn("Scene3DTextured: skin palette buffer exceeded ", MAX_SKIN_PALETTE_MATRICES, " matrices");
         s.warnedSkinPaletteOverflow = true;
     }
+    return palOffset;
+}
+
+package(engine.scene) void drawSkinnedIndexed(ref Scene3DState s, ref SkinnedMesh mesh, ref Material material,
+                                              Mat4 model, Color4 tint, uint palOffset,
+                                              BoundingSphere modelPoseSphere,
+                                              float[4] custom = [1.0f, 0.0f, 0.0f, 0.0f],
+                                              DecalReceiver decals = DecalReceiver.init,
+                                              DrawPassMask drawMask = DrawPassMask.both) nothrow @nogc {
+    if (!mesh.valid) return;
+    auto b = findOrAddSkinned(s, mesh, material, drawMask);
+    if (b is null) return;
 
     immutable ws = modelPoseSphere.transformed(model);
     TexInstanceData inst = TexInstanceData(model.m, tint.toArray(), custom, decals);
@@ -117,6 +122,16 @@ package(engine.scene) void drawSkinned(ref Scene3DState s, ref SkinnedMesh mesh,
     inst.model[11] = ws.center.y;
     inst.model[15] = ws.center.z;
     b.instances.put(inst);
+}
+
+package(engine.scene) void drawSkinned(ref Scene3DState s, ref SkinnedMesh mesh, ref Material material, Mat4 model, Color4 tint,
+                                       scope const(Mat4)[] palette, BoundingSphere modelPoseSphere,
+                                       float[4] custom = [1.0f, 0.0f, 0.0f, 0.0f],
+                                       DecalReceiver decals = DecalReceiver.init,
+                                       DrawPassMask drawMask = DrawPassMask.both) nothrow @nogc {
+    if (!mesh.valid) return;
+    immutable palOffset = pushSkinPalette(s, palette);
+    drawSkinnedIndexed(s, mesh, material, model, tint, palOffset, modelPoseSphere, custom, decals, drawMask);
 }
 
 package(engine.scene) ubyte autoLod(ref const Scene3DState s, ref const TexMesh mesh, ref const Mat4 model) nothrow @nogc {
@@ -151,27 +166,26 @@ package(engine.scene) void endScene(ref Scene3DState s, ref FrameContext frame) 
     updateBuffer(s.queue, s.frameUniformBuf, (&s.frameData)[0 .. 1]);
     zUniforms.close();
 
-    if (s.decalCount > 0 || (s.clusteredEnabled && (s.frameData.pointCount > 0 || s.frameData.spotCount > 0))) {
-        auto zCluster = profileZone!"scene.end.clusterCull"();
-        frame.suspendScenePass();
-        auto gCluster = gpuScope!"gpu.clusterCull"(frame.encoder);
-        s.clusterCuller.encode(
-            frame.encoder, s.queue,
-            s.pointLightsBuf, s.pointLightBufCap * GpuPointLightUbo.sizeof,
-            s.spotLightsBuf, s.spotLightBufCap * GpuSpotLightUbo.sizeof,
-            s.lightBufGen,
-            s.frameCamera, s.frameData.pointCount, s.frameData.spotCount,
-            s.decalBuf, s.decalBufBytes, s.decalCount);
-        gCluster.close();
-        frame.resumeScenePass();
-    }
-
+    immutable bool runCluster = s.decalCount > 0 || (s.clusteredEnabled && (s.frameData.pointCount > 0 || s.frameData.spotCount > 0));
     bool cullPending = false;
     foreach (i, sib; s.staticBufs[0 .. s.staticCount])
         if (i >= s.gpuCameraCulled && sib.gpuCulled) cullPending = true;
-    if (cullPending) {
+    if (runCluster || cullPending) {
         frame.suspendScenePass();
-        cullStaticGpu(s, frame.encoder, true, 0, false);
+        if (runCluster) {
+            auto zCluster = profileZone!"scene.end.clusterCull"();
+            auto gCluster = gpuScope!"gpu.clusterCull"(frame.encoder);
+            s.clusterCuller.encode(
+                frame.encoder, s.queue,
+                s.pointLightsBuf, s.pointLightBufCap * GpuPointLightUbo.sizeof,
+                s.spotLightsBuf, s.spotLightBufCap * GpuSpotLightUbo.sizeof,
+                s.lightBufGen,
+                s.frameCamera, s.frameData.pointCount, s.frameData.spotCount,
+                s.decalBuf, s.decalBufBytes, s.decalCount);
+            gCluster.close();
+        }
+        if (cullPending)
+            cullStaticGpu(s, frame.encoder, true, 0, false);
         frame.resumeScenePass();
     }
 
@@ -191,7 +205,7 @@ package(engine.scene) void endScene(ref Scene3DState s, ref FrameContext frame) 
     auto zPrepare = profileZone!"scene.end.prepare"();
     foreach (ref b; s.batches[0 .. s.batchCount]) {
         b.aoPrepass = false;
-        if (b.instances.length == 0) continue;
+        if (b.instances.length == 0 || (b.drawMask & DrawPassMask.color) == 0) continue;
         prepareBatch(s, b, null);
         s.frameStats.batches++;
         s.frameStats.instancesSubmitted += cast(uint) b.instances.length;
@@ -215,7 +229,7 @@ package(engine.scene) void endScene(ref Scene3DState s, ref FrameContext frame) 
         auto zSort = profileZone!("scene.end." ~ passName ~ ".sort")();
         orderCount = 0;
         foreach (i, ref b; s.batches[0 .. s.batchCount]) {
-            if (b.colorCount == 0) continue;
+            if (b.colorCount == 0 || (b.drawMask & DrawPassMask.color) == 0) continue;
             immutable p = renderPassOf(*b.material);
             if (p != pass) continue;
             if (pass == 2) {
@@ -233,11 +247,17 @@ package(engine.scene) void endScene(ref Scene3DState s, ref FrameContext frame) 
                     immutable uint idx = s.sortOrder[k];
                     const b = &s.batches[idx];
                     immutable ulong sk = b.skinnedMesh !is null ? 1UL : 0UL;
-                    immutable ulong sh = cast(ulong)(b.material.surfaceShader & 0x7FFFu);
                     immutable ulong bg = (cast(ulong) cast(size_t) b.material.bindGroup >> 4) & 0xFFFFUL;
-                    immutable ulong mp = (cast(ulong) cast(size_t)(sk ? cast(const(void)*) b.skinnedMesh
-                                                                      : cast(const(void)*) b.mesh) >> 4) & 0xFFFF_FFFFUL;
-                    keys[k] = OpaqueSortKey((sk << 63) | (sh << 48) | (bg << 32) | mp, idx);
+                    if (sk) {
+                        // Group skinned sub-meshes by shared vertexBuffer so one VBO/IBO bind serves all parts.
+                        immutable ulong vb = (cast(ulong) cast(size_t) b.skinnedMesh.vertexBuffer >> 4) & 0x7FFF_FFFFUL;
+                        immutable ulong fi = cast(ulong)(b.skinnedMesh.firstIndex & 0xFFFFu);
+                        keys[k] = OpaqueSortKey((1UL << 63) | (vb << 32) | (bg << 16) | fi, idx);
+                    } else {
+                        immutable ulong sh = cast(ulong)(b.material.surfaceShader & 0x7FFFu);
+                        immutable ulong mp = (cast(ulong) cast(size_t) b.mesh >> 4) & 0xFFFF_FFFFUL;
+                        keys[k] = OpaqueSortKey((sh << 48) | (bg << 32) | mp, idx);
+                    }
                 }
                 keys.sort!((a, b) => a.key < b.key);
                 foreach (k; 0 .. orderCount)
@@ -265,7 +285,8 @@ package(engine.scene) void endScene(ref Scene3DState s, ref FrameContext frame) 
             }
             if (hasTransmissive && frame.owner !is null && (!snapshotTaken || sceneDirtySinceSnapshot)) {
                 immutable parts = (snapshotTaken && !needTransmissiveMips)
-                    ? SnapshotParts.colorAndDepth : SnapshotParts.all;
+                    ? (frame.hasFreshDepthSnapshot ? SnapshotParts.color : SnapshotParts.colorAndDepth)
+                    : SnapshotParts.all;
                 frame.owner.snapshotOpaque(frame, parts);
                 snapshotTaken = true;
                 sceneDirtySinceSnapshot = false;
@@ -298,13 +319,14 @@ package(engine.scene) void endScene(ref Scene3DState s, ref FrameContext frame) 
             }
         }
         if (pass == 0) {
+            // Hi-Z order: solid static geometry (buildings, trunks) -> terrain hooks -> alpha-masked static (foliage, impostors).
             {
                 s.createSite = CreateSite.opaqueStatic;
                 auto zStatic = profileZone!"scene.end.opaque.static"();
                 auto gStatic = gpuFrameScope!"gpu.scene.opaque.static"(frame);
                 foreach (sib; s.staticBufs[0 .. s.staticCount]) {
-                    if (sib.gpuCulled) drawStaticGpu(s, frame, *sib);
-                    else drawStatic(s, frame, *sib);
+                    if (sib.gpuCulled) drawStaticGpu(s, frame, *sib, false);
+                    else drawStatic(s, frame, *sib, false);
                     sceneDirtySinceSnapshot = true;
                 }
             }
@@ -313,6 +335,20 @@ package(engine.scene) void endScene(ref Scene3DState s, ref FrameContext frame) 
                 auto gHooks = gpuFrameScope!"gpu.scene.opaque.hooks"(frame);
                 foreach (hook; s.opaqueHooks[0 .. s.opaqueHookCount]) {
                     hook(frame);
+                    sceneDirtySinceSnapshot = true;
+                }
+            }
+            if (s.opaqueHookCount > 0) {
+                frame.setBindGroup(0, s.frameBindGroup);
+                frame.setBindGroup(2, s.iblBindGroup);
+            }
+            {
+                s.createSite = CreateSite.opaqueStatic;
+                auto zStatic = profileZone!"scene.end.opaque.static"();
+                auto gStatic = gpuFrameScope!"gpu.scene.opaque.static"(frame);
+                foreach (sib; s.staticBufs[0 .. s.staticCount]) {
+                    if (sib.gpuCulled) drawStaticGpu(s, frame, *sib, true);
+                    else drawStatic(s, frame, *sib, true);
                     sceneDirtySinceSnapshot = true;
                 }
             }
@@ -395,10 +431,11 @@ package(engine.scene) void drawBatch(ref Scene3DState s, ref FrameContext frame,
         frame.setBindGroup(1, b.material.bindGroup);
         frame.setBindGroup(3, s.skinPaletteBg);
         frame.setVertexBuffer(0, b.skinnedMesh.vertexBuffer, b.skinnedMesh.vertexBufSize);
-        if (colored) frame.setVertexBuffer(2, b.skinnedMesh.colorBuffer, b.skinnedMesh.vertexCount * 4UL);
+        if (colored) frame.setVertexBuffer(2, b.skinnedMesh.colorBuffer, b.skinnedMesh.colorBufSize);
         frame.setVertexBuffer(1, s.sharedInstBuf, s.sharedCapacity * TexInstanceData.sizeof);
         frame.setIndexBuffer(b.skinnedMesh.indexBuffer, b.skinnedMesh.indexFormat, b.skinnedMesh.indexBufSize);
-        frame.drawIndexed(b.skinnedMesh.indexCount, b.colorCount, 0, 0, b.base + b.colorFirst);
+        frame.drawIndexed(b.skinnedMesh.indexCount, b.colorCount, b.skinnedMesh.firstIndex,
+                          b.skinnedMesh.baseVertex, b.base + b.colorFirst);
         s.frameStats.drawCalls++;
         s.frameStats.lodHistogram[0] += b.colorCount;
         return;
@@ -419,9 +456,10 @@ package(engine.scene) void drawBatch(ref Scene3DState s, ref FrameContext frame,
     s.frameStats.lodHistogram[b.lod < 3 ? b.lod : 3] += b.colorCount;
 }
 
-package(engine.scene) void drawStaticGpu(ref Scene3DState s, ref FrameContext frame, ref StaticInstanceBuffer sib) @trusted {
+package(engine.scene) void drawStaticGpu(ref Scene3DState s, ref FrameContext frame, ref StaticInstanceBuffer sib,
+                                         bool wantAlphaMask) @trusted {
     auto d = &sib.gpuData;
-    frame.setVertexBuffer(1, d.views[0].visible, sib.instanceCount * TexInstanceData.sizeof);
+    bool instancesBound = false;
     size_t i = 0;
     while (i < d.order.length) {
         immutable gi = d.order[i];
@@ -438,9 +476,14 @@ package(engine.scene) void drawStaticGpu(ref Scene3DState s, ref FrameContext fr
                 break;
             count += d.groups[gj].lodLevels > 1 ? d.groups[gj].lodLevels : 1;
         }
+        if (mat.renderState.alphaMask != wantAlphaMask) continue;
         auto pipe = pipelineFor(s, mat.surfaceShader, drawState(s, *mat, mesh.closed), mesh.vertexStride == 48,
                                 mesh.hasVertexColors);
         if (pipe is null) continue;
+        if (!instancesBound) {
+            frame.setVertexBuffer(1, d.views[0].visible, sib.instanceCount * TexInstanceData.sizeof);
+            instancesBound = true;
+        }
         immutable si = MeshPool.strideIndex(mesh.vertexStride), fi = MeshPool.formatIndex(mesh.indexFormat);
         frame.setPipeline(pipe);
         frame.setBindGroup(1, mat.bindGroup);
@@ -455,7 +498,8 @@ package(engine.scene) void drawStaticGpu(ref Scene3DState s, ref FrameContext fr
     }
 }
 
-package(engine.scene) void drawStatic(ref Scene3DState s, ref FrameContext frame, ref StaticInstanceBuffer sib) @trusted {
+package(engine.scene) void drawStatic(ref Scene3DState s, ref FrameContext frame, ref StaticInstanceBuffer sib,
+                                      bool wantAlphaMask) @trusted {
     immutable n = collectStaticRuns(s, sib, s.cameraFrustum, true);
     uint boundGroup = uint.max;
     bool groupDrawable = false;
@@ -466,6 +510,10 @@ package(engine.scene) void drawStatic(ref Scene3DState s, ref FrameContext frame
         if (run.group != boundGroup) {
             boundGroup = run.group;
             auto mat = sib.materials[g.material];
+            if (mat.renderState.alphaMask != wantAlphaMask) {
+                groupDrawable = false;
+                continue;
+            }
             immutable tangent = mesh.vertexStride == 48;
             auto pipe = pipelineFor(s, mat.surfaceShader, drawState(s, *mat, mesh.closed), tangent, mesh.hasVertexColors);
             groupDrawable = pipe !is null;

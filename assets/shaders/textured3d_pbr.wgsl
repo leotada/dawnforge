@@ -788,6 +788,9 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let posDy = dpdy(in.worldPos);
     let localDx = dpdx(in.localPos);
     let localDy = dpdy(in.localPos);
+    let Nv = normalize(in.worldNormal);
+    let geomDx = dpdx(Nv);
+    let geomDy = dpdy(Nv);
     var ht: HexTiles;
     var hw = vec3<f32>(1.0, 0.0, 0.0);
     var book: Flipbook;
@@ -808,10 +811,17 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     var surfaceOpacity = albedoSample.a * mat.geometryOpacity * in.tintAlpha;
     //#VC baseColor *= in.vertexColor.rgb;
     //#VC surfaceOpacity *= in.vertexColor.a;
+    let earlyAlphaKill = ALPHA_MASK && surfaceOpacity < mat.alphaCutoff;
+#ifdef CUSTOM_SURFACE
+#else
+    if (earlyAlphaKill) {
+        discard;
+    }
+#endif
     var metalness = mat.baseMetalness;
     var roughness = mat.specularRoughness;
     var mr = vec4<f32>(1.0, 1.0, 0.0, 1.0);
-    if ((mat.flags & FLAG_MR) != 0u) {
+    if (!earlyAlphaKill && (mat.flags & FLAG_MR) != 0u) {
         if (hexOn) {
             mr = hexBlend(hexSample(mrMap, texSampler, ht, uvDx, uvDy), hw);
         } else {
@@ -828,7 +838,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     var T = normalize(in.worldTangent);
     var B = normalize(in.worldBitangent);
     let vertexTBN = mat3x3<f32>(T, B, N);
-    if ((mat.flags & FLAG_NORMAL) != 0u) {
+    if (!earlyAlphaKill && (mat.flags & FLAG_NORMAL) != 0u) {
         var nTexel: vec3<f32>;
         if (flipbook) {
             nTexel = flipbookSample(normalMap, book).xyz;
@@ -849,7 +859,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     }
 
     var ao = 1.0;
-    if ((mat.flags & FLAG_AO) != 0u) {
+    if (!earlyAlphaKill && (mat.flags & FLAG_AO) != 0u) {
         if ((mat.flags & FLAG_ORM_PACKED) != 0u && (mat.flags & FLAG_MR) != 0u) {
             ao = mr.r;
         } else if (hexOn) {
@@ -860,36 +870,36 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     }
 
     var emissive = mat.emissionColor * mat.emissionLuminance;
-    if ((mat.flags & FLAG_EMISSIVE) != 0u) {
+    if (!earlyAlphaKill && (mat.flags & FLAG_EMISSIVE) != 0u) {
         var emTex: vec3<f32>;
         if (flipbook) {
             emTex = flipbookSample(emissiveMap, book).rgb;
         } else {
-            emTex = textureSample(emissiveMap, texSampler, in.uv).rgb;
+            emTex = textureSampleGrad(emissiveMap, texSampler, in.uv, uvDx, uvDy).rgb;
         }
         emissive = emTex * mat.emissionColor * max(mat.emissionLuminance, 1.0);
     }
 
     var coatW = mat.coatWeight;
     var coatR = mat.coatRoughness;
-    if ((mat.flags & FLAG_COAT_TEX) != 0u) {
-        let cs = textureSample(coatMap, texSampler, in.uv);
+    if (!earlyAlphaKill && (mat.flags & FLAG_COAT_TEX) != 0u) {
+        let cs = textureSampleGrad(coatMap, texSampler, in.uv, uvDx, uvDy);
         coatW = clamp(coatW * cs.r, 0.0, 1.0);
         coatR = clamp(coatR * cs.g, 0.04, 1.0);
     }
 
     var hasCoatNormal = false;
     var coatN = N;
-    if ((mat.flags & FLAG_COAT_NORMAL_TEX) != 0u) {
-        let cnSample = textureSample(coatNormalMap, texSampler, in.uv).xyz * 2.0 - 1.0;
+    if (!earlyAlphaKill && (mat.flags & FLAG_COAT_NORMAL_TEX) != 0u) {
+        let cnSample = textureSampleGrad(coatNormalMap, texSampler, in.uv, uvDx, uvDy).xyz * 2.0 - 1.0;
         coatN = normalize(vertexTBN * cnSample);
         hasCoatNormal = true;
     }
 
     var fuzzCol = mat.fuzzColor;
     var fuzzR = mat.fuzzRoughness;
-    if ((mat.flags & FLAG_FUZZ_TEX) != 0u) {
-        let fs = textureSample(fuzzMap, texSampler, in.uv);
+    if (!earlyAlphaKill && (mat.flags & FLAG_FUZZ_TEX) != 0u) {
+        let fs = textureSampleGrad(fuzzMap, texSampler, in.uv, uvDx, uvDy);
         fuzzCol = fuzzCol * fs.rgb;
         fuzzR = clamp(fuzzR * fs.a, 0.04, 1.0);
     }
@@ -897,8 +907,8 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     var anisoStrength = mat.specularAnisotropy;
     var filmThickness = mat.thinFilmThickness;
     var anisoDir2D = vec2<f32>(cos(mat.anisotropyRotation), sin(mat.anisotropyRotation));
-    if ((mat.flags & (FLAG_ANISO_TEX | FLAG_THIN_FILM_TEX)) != 0u) {
-        let af = textureSample(anisoFilmMap, texSampler, in.uv);
+    if (!earlyAlphaKill && (mat.flags & (FLAG_ANISO_TEX | FLAG_THIN_FILM_TEX)) != 0u) {
+        let af = textureSampleGrad(anisoFilmMap, texSampler, in.uv, uvDx, uvDy);
         if ((mat.flags & FLAG_ANISO_TEX) != 0u) {
             let rawDir = af.rg * 2.0 - 1.0;
             if (dot(rawDir, rawDir) > 1e-6) {
@@ -918,8 +928,8 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     var sssWeight = clamp(mat.subsurfaceWeight, 0.0, 1.0);
     var transWeight = mat.transmissionWeight;
     var transThick = mat.transmissionThickness;
-    if ((mat.flags & (FLAG_TRANSMISSION_TEX | FLAG_SUBSURFACE_TEX)) != 0u) {
-        let ts = textureSample(transmissionMap, texSampler, in.uv);
+    if (!earlyAlphaKill && (mat.flags & (FLAG_TRANSMISSION_TEX | FLAG_SUBSURFACE_TEX)) != 0u) {
+        let ts = textureSampleGrad(transmissionMap, texSampler, in.uv, uvDx, uvDy);
         if ((mat.flags & FLAG_TRANSMISSION_TEX) != 0u) {
             transWeight = clamp(transWeight * ts.r, 0.0, 1.0);
         }
@@ -963,6 +973,9 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     N = normalize(surf.normal);
     T = normalize(T - N * dot(N, T));
     B = cross(N, T);
+    if (ALPHA_MASK && surfaceOpacity < mat.alphaCutoff) {
+        discard;
+    }
 #endif
 
     // Rain response left after the decals.
@@ -1034,10 +1047,11 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         }
     }
 
+    if (dissolveKill) {
+        discard;
+    }
+
     if ((mat.flags & FLAG_UNLIT) != 0u) {
-        if (dissolveKill) {
-            discard;
-        }
         if (AMBIENT_ALPHA) {
             surfaceOpacity = 1.0;
         }
@@ -1048,18 +1062,14 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         var pn = N;
         if ((mat.flags & FLAG_NORMAL) == 0u) {
             // A ball seen from the front. Its axes follow the UVs on screen.
-            let dx = dpdx(in.worldPos);
-            let dy = dpdy(in.worldPos);
-            let ux = dpdx(in.uv);
-            let uy = dpdy(in.uv);
-            let flip = select(-1.0, 1.0, ux.x * uy.y - uy.x * ux.y > 0.0);
-            let du = (dx * uy.y - dy * ux.y) * flip;
-            let dv = (dy * ux.x - dx * uy.x) * flip;
+            let flip = select(-1.0, 1.0, uvDx.x * uvDy.y - uvDy.x * uvDx.y > 0.0);
+            let du = (posDx * uvDy.y - posDy * uvDx.y) * flip;
+            let dv = (posDy * uvDx.x - posDx * uvDy.x) * flip;
             let q = in.uv * 2.0 - 1.0;
             pn = normalize(du * q.x / max(length(du), 1e-12) + dv * q.y / max(length(dv), 1e-12)
                            + N * sqrt(max(1.0 - dot(q, q), 0.05)));
         }
-        if (dissolveKill || surfaceOpacity < 0.002) {
+        if (surfaceOpacity < 0.002) {
             discard;
         }
         let lit = baseColor * particleLight(in.worldPos, pn, in.clipPos.xy) * ao + emissive;
@@ -1081,9 +1091,6 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     var coatIor = mat.coatIor;
     var coatDark = mat.coatDarkening;
     var coatCol = mat.coatColor;
-    let Nv = normalize(in.worldNormal);
-    let geomDx = dpdx(Nv);
-    let geomDy = dpdy(Nv);
     if ((mat.flags & FLAG_GEOMETRIC_SPECULAR_AA) != 0u) {
         // Tokuyoshi and Kaplanyan 2019: screen-space variance of the normal.
         let variance = 0.25 * (dot(geomDx, geomDx) + dot(geomDy, geomDy));
@@ -1134,7 +1141,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         effectiveRoughness = coatRoughenBase(dampRough, coatR, coatW);
     }
 
-    let lutBase = textureSample(brdfLut, iblSampler, vec2<f32>(NdotV, effectiveRoughness)).rgb;
+    let lutBase = textureSampleLevel(brdfLut, iblSampler, vec2<f32>(NdotV, effectiveRoughness), 0.0).rgb;
     let directionalAlbedo = lutBase.r + lutBase.g;
 
     var fuzzE = 0.0;
@@ -1267,7 +1274,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let iblScale = max(frame.iblIntensity, 0.0);
     let kD_ibl = (vec3<f32>(1.0) - F_ibl) * (1.0 - metalness) * (1.0 - transWeight);
     let baseAlbedoIbl = applyCoatDarkening(baseColor, coatIor, coatW, coatDark);
-    let irradiance = textureSample(irradianceMap, iblSampler, N).rgb * iblScale;
+    let irradiance = textureSampleLevel(irradianceMap, iblSampler, N, 0.0).rgb * iblScale;
     var diffuseIbl = kD_ibl * irradiance * baseAlbedoIbl;
     if (sssWeight > 0.001) {
         let nonMetalIbl = (vec3<f32>(1.0) - F_ibl) * (1.0 - metalness) * (1.0 - transWeight);
@@ -1417,9 +1424,6 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let viewReflectance = clamp(baseFresnelMax + coatFresnelMax * (1.0 - baseFresnelMax), 0.0, 1.0);
     var outAlpha = select(rawAlpha, mix(rawAlpha, 1.0, viewReflectance), rawAlpha < 0.999);
     outAlpha = mix(outAlpha, 1.0, transWeight);
-    if (dissolveKill) {
-        discard;
-    }
     if (AMBIENT_ALPHA) {
         outAlpha = ambientAlpha(attenuateByFog(ambient, in.worldPos), color);
     }

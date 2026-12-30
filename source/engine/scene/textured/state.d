@@ -55,6 +55,7 @@ package(engine.scene) struct Batch {
     bool         uploaded = false;
     bool         prepared = false;
     uint         colorFirst, colorCount, dirFirst, dirCount;
+    ubyte        drawMask = DrawPassMask.both;
     bool         aoPrepass = false;
 }
 

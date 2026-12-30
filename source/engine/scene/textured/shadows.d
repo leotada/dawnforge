@@ -461,7 +461,8 @@ package(engine.scene) void encodeShadowView(ref Scene3DState s, WGPUCommandEncod
         // Bucket dynamic casters into 3 passes (plain static-mesh, masked/displaced, skinned)
         // so consecutive draws share pipeline/bind-group state with zero allocation.
         foreach (bucket; 0 .. 3) foreach (bi, ref b; s.batches[0 .. s.batchCount]) {
-            if (b.instances.length == 0 || !b.material.renderState.depthWrite) continue;
+            if (b.instances.length == 0 || (b.drawMask & DrawPassMask.shadow) == 0
+                    || !b.material.renderState.depthWrite) continue;
             immutable bool isSkinned = b.skinnedMesh !is null;
             immutable bool isSpecial = !isSkinned && (b.material.renderState.alphaMask
                 || (b.material.surfaceShader != 0 && b.material.surfaceShader <= s.surfaceShaderCount
@@ -501,7 +502,8 @@ package(engine.scene) void encodeShadowView(ref Scene3DState s, WGPUCommandEncod
                 st.setVb0(pass, b.skinnedMesh.vertexBuffer, b.skinnedMesh.vertexBufSize);
                 st.setVb1(pass, instBuf, instBytes);
                 st.setIb(pass, b.skinnedMesh.indexBuffer, b.skinnedMesh.indexFormat, b.skinnedMesh.indexBufSize);
-                wgpuRenderPassEncoderDrawIndexed(pass, b.skinnedMesh.indexCount, count, 0, 0, first);
+                wgpuRenderPassEncoderDrawIndexed(pass, b.skinnedMesh.indexCount, count,
+                    b.skinnedMesh.firstIndex, b.skinnedMesh.baseVertex, first);
                 s.frameStats.shadowDrawCalls++;
                 s.frameStats.shadowInstancesDrawn += count;
                 continue;

@@ -300,19 +300,37 @@ struct Scene3DTextured {
         engine.scene.textured.draw.drawMatrix(st, mesh, material, model, tint, custom, lod, decals);
     }
 
+    /// Stage one joint palette once and return its matrix offset for `drawSkinnedIndexed`.
+    uint pushSkinPalette(scope const(Mat4)[] palette) nothrow @nogc {
+        return engine.scene.textured.draw.pushSkinPalette(st, palette);
+    }
+
+    /// Draw a skinned mesh referencing a palette already staged via `pushSkinPalette`.
+    void drawSkinnedIndexed(ref SkinnedMesh mesh, ref Material material, Mat4 model, Color4 tint,
+                            uint palOffset, BoundingSphere modelPoseSphere,
+                            float[4] custom = [1.0f, 0.0f, 0.0f, 0.0f],
+                            DecalReceiver decals = DecalReceiver.init,
+                            DrawPassMask drawMask = DrawPassMask.both) nothrow @nogc {
+        engine.scene.textured.draw.drawSkinnedIndexed(st, mesh, material, model, tint, palOffset,
+                                                      modelPoseSphere, custom, decals, drawMask);
+    }
+
     void drawSkinned(ref SkinnedMesh mesh, ref Material material, Mat4 model, Color4 tint,
                      scope const(Mat4)[] palette, BoundingSphere modelPoseSphere,
                      float[4] custom = [1.0f, 0.0f, 0.0f, 0.0f],
-                     DecalReceiver decals = DecalReceiver.init) nothrow @nogc {
-        engine.scene.textured.draw.drawSkinned(st, mesh, material, model, tint, palette, modelPoseSphere, custom, decals);
+                     DecalReceiver decals = DecalReceiver.init,
+                     DrawPassMask drawMask = DrawPassMask.both) nothrow @nogc {
+        engine.scene.textured.draw.drawSkinned(st, mesh, material, model, tint, palette, modelPoseSphere,
+                                               custom, decals, drawMask);
     }
 
     void drawSkinned(ref SkinnedMesh mesh, ref Material material, Mat4 model, Color4 tint,
                      scope const(Mat4)[] palette,
                      float[4] custom = [1.0f, 0.0f, 0.0f, 0.0f],
-                     DecalReceiver decals = DecalReceiver.init) nothrow @nogc {
+                     DecalReceiver decals = DecalReceiver.init,
+                     DrawPassMask drawMask = DrawPassMask.both) nothrow @nogc {
         drawSkinned(mesh, material, model, tint, palette,
-                    estimatePoseSphereFromPalette(mesh.localSphere, palette), custom, decals);
+                    estimatePoseSphereFromPalette(mesh.localSphere, palette), custom, decals, drawMask);
     }
 
     void end(ref FrameContext frame) @trusted { endScene(st, frame); }

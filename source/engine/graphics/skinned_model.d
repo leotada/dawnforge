@@ -7,24 +7,26 @@ module engine.graphics.skinned_model;
 
 import core.lifetime : move;
 
-import bindings.wgpu : WGPUBindGroupLayout;
+import bindings.wgpu : WGPUBindGroupLayout, WGPUBuffer, WGPUIndexFormat;
 import engine.animation.ecs.assets : SkinBinding;
-import engine.animation.gltf_skin : GltfSkinnedCharacterCpu, loadGltfSkinnedCharacterCpuFromContainer;
+import engine.animation.gltf_skin : GltfSkinnedCharacterCpu, GltfSkinnedSubMeshCpu, loadGltfSkinnedCharacterCpuFromContainer;
 import engine.animation.skeleton : Skeleton;
 import engine.assets.gltf : buildGltfLayerMaps, buildGltfSpecularAa, gltfBaseColorDesc, GltfImportOptions, GltfMaterialDesc, gltfRenderState, loadGltfImage, parseGltfDocument, parseGltfMaterialAt;
 import engine.core.log;
 import engine.core.pod : isPod, Pod;
 import engine.core.strings : StringId, StringTable;
+import engine.gpu.buffer : createIndexBuffer, createVertexBuffer, destroyBuffer;
 import engine.gpu.context : GpuContext;
 import engine.gpu.pipeline : DecalReceiver;
-import engine.gpu.skinned : SkinnedMesh;
+import engine.gpu.skinned : SkinnedMesh, SkinnedVertex;
 import engine.graphics.material : Material, MaterialFlags, MaterialLayerMaps, MaterialParams;
 import engine.graphics.model : DEFAULT_MATERIAL, findMaterialIn;
 import engine.graphics.texture : Sampler, Texture, TextureDesc;
 import engine.graphics.types : Color4;
 import engine.math.bounds : Aabb, BoundingSphere;
 import engine.math.mat : Mat4;
-import engine.scene.scene3d_textured : Scene3DTextured;
+import engine.scene.scene3d_textured : DrawPassMask, Scene3DTextured;
+import engine.scene.textured.types : estimatePoseSphereFromPalette;
 
 @safe:
 
@@ -45,6 +47,15 @@ struct SkinnedCharacterAsset {
     SkinBinding binding;
     SkinnedMesh[] subMeshes;
     Pod!SkinnedSubMeshInfo[] subMeshInfo;
+    /// Optional single-draw merged opaque shadow mesh covering all non-masked single-sided sub-meshes.
+    SkinnedMesh shadowMesh;
+    /// Parallel to `subMeshes`: true when that sub-mesh casts its own shadow (masked/doubleSided).
+    Pod!bool[] subMeshCastsOwnShadow;
+    bool hasMergedShadow;
+    /// Shared GPU buffers backing packed sub-meshes when built with `packSkinnedCharacterSubMeshes`.
+    package(engine) WGPUBuffer sharedVertexBuf;
+    package(engine) WGPUBuffer sharedIndexBuf;
+    package(engine) WGPUBuffer sharedColorBuf;
     /// One material per glTF material, plus a trailing default material.
     Material[] materials;
     /// Interned glTF material names (`materials[0 .. materials.length - 1]`).
@@ -87,7 +98,16 @@ struct SkinnedCharacterAsset {
     }
 
     void destroy() nothrow @nogc {
+        shadowMesh.destroy();
         foreach (ref m; subMeshes) m.destroy();
+        destroyBuffer(sharedColorBuf);
+        destroyBuffer(sharedVertexBuf);
+        destroyBuffer(sharedIndexBuf);
+        sharedColorBuf = null;
+        sharedVertexBuf = null;
+        sharedIndexBuf = null;
+        hasMergedShadow = false;
+        subMeshCastsOwnShadow = null;
         foreach (ref m; materials) m.destroy();
         foreach (ref t; textures) t.destroy();
         subMeshes = null;
@@ -95,6 +115,148 @@ struct SkinnedCharacterAsset {
         materials = null;
         materialNames = null;
         textures = null;
+    }
+}
+
+/// Merge primitives sharing the same material (and vertex-color presence), upload them into one
+/// shared vertex/index/color buffer pair, and expose a single contiguous opaque `shadowMesh` draw.
+/// Call after `asset.materials` (with finalized `renderState`) has been populated.
+void packSkinnedCharacterSubMeshes(ref GpuContext gpu, scope const(GltfSkinnedSubMeshCpu)[] cpuSubMeshes,
+                                   ref SkinnedCharacterAsset asset) @trusted {
+    if (cpuSubMeshes.length == 0) {
+        asset.subMeshes = null;
+        asset.subMeshInfo = null;
+        asset.subMeshCastsOwnShadow = null;
+        asset.hasMergedShadow = false;
+        return;
+    }
+    struct Group {
+        uint material;
+        bool hasColors;
+        bool mergedOpaque;
+        size_t firstSource;
+        Aabb bounds;
+    }
+    Group[] groups;
+    auto groupOf = new size_t[cpuSubMeshes.length];
+    foreach (si, ref sm; cpuSubMeshes) {
+        immutable uint mat = sm.material >= 0 ? cast(uint) sm.material : DEFAULT_MATERIAL;
+        immutable bool hasCol = sm.colors.length > 0;
+        size_t found = size_t.max;
+        foreach (gi, ref g; groups) {
+            if (g.material == mat && g.hasColors == hasCol) {
+                found = gi;
+                break;
+            }
+        }
+        if (found == size_t.max) {
+            const matPtr = &asset.materials[mat == DEFAULT_MATERIAL ? asset.materials.length - 1 : mat];
+            immutable rs = matPtr.renderState;
+            immutable bool opaqueShadow = rs.depthWrite && !rs.alphaMask && !rs.doubleSided;
+            found = groups.length;
+            groups ~= Group(mat, hasCol, opaqueShadow, si, sm.localBounds);
+        } else {
+            groups[found].bounds = groups[found].bounds.merge(sm.localBounds);
+        }
+        groupOf[si] = found;
+    }
+
+    // Partition: all single-sided opaque shadow casters come first so `shadowMesh` is one contiguous slice.
+    auto orderIdx = new size_t[groups.length];
+    size_t ordCount = 0;
+    size_t mergedOpaqueCount = 0;
+    foreach (gi, ref g; groups) if (g.mergedOpaque) { orderIdx[ordCount++] = gi; mergedOpaqueCount++; }
+    foreach (gi, ref g; groups) if (!g.mergedOpaque) orderIdx[ordCount++] = gi;
+
+    size_t totalVerts = 0, totalIndices = 0;
+    bool anyColors = false;
+    foreach (gi; orderIdx) anyColors |= groups[gi].hasColors;
+    foreach (ref sm; cpuSubMeshes) {
+        totalVerts += sm.vertices.length;
+        totalIndices += sm.indices.length;
+    }
+    if (totalVerts == 0 || totalIndices == 0) {
+        asset.subMeshes = null;
+        asset.subMeshInfo = null;
+        asset.subMeshCastsOwnShadow = null;
+        asset.hasMergedShadow = false;
+        return;
+    }
+
+    auto allVerts = new SkinnedVertex[totalVerts];
+    ubyte[4][] allColors = anyColors ? new ubyte[4][totalVerts] : null;
+    auto allIndices = new uint[totalIndices];
+    auto subFirst = new uint[orderIdx.length];
+    auto subCount = new uint[orderIdx.length];
+    size_t vCur = 0, iCur = 0;
+    uint opaqueShadowIndices = 0;
+    foreach (oi, gi; orderIdx) {
+        const g = &groups[gi];
+        subFirst[oi] = cast(uint) iCur;
+        foreach (si, ref sm; cpuSubMeshes) {
+            if (groupOf[si] != gi) continue;
+            immutable uint vBase = cast(uint) vCur;
+            allVerts[vCur .. vCur + sm.vertices.length] = sm.vertices[];
+            if (anyColors) {
+                if (sm.colors.length == sm.vertices.length)
+                    allColors[vCur .. vCur + sm.vertices.length] = sm.colors[];
+                else
+                    allColors[vCur .. vCur + sm.vertices.length] = [255, 255, 255, 255];
+            }
+            vCur += sm.vertices.length;
+            foreach (idx; sm.indices)
+                allIndices[iCur++] = vBase + idx;
+        }
+        subCount[oi] = cast(uint) iCur - subFirst[oi];
+        if (g.mergedOpaque)
+            opaqueShadowIndices = cast(uint) iCur;
+    }
+
+    auto device = gpu.getDevice();
+    auto queue = gpu.getQueue();
+    asset.sharedVertexBuf = createVertexBuffer(device, queue, allVerts);
+    immutable ulong vbBytes = allVerts.length * SkinnedVertex.sizeof;
+    WGPUIndexFormat idxFmt;
+    ulong ibBytes;
+    if (totalVerts <= 65535) {
+        auto u16 = new ushort[allIndices.length];
+        foreach (k, v; allIndices) u16[k] = cast(ushort) v;
+        asset.sharedIndexBuf = createIndexBuffer(device, queue, u16);
+        idxFmt = WGPUIndexFormat.uint16;
+        ibBytes = u16.length * ushort.sizeof;
+    } else {
+        asset.sharedIndexBuf = createIndexBuffer(device, queue, allIndices);
+        idxFmt = WGPUIndexFormat.uint32;
+        ibBytes = allIndices.length * uint.sizeof;
+    }
+    ulong cbBytes = 0;
+    if (anyColors) {
+        cbBytes = allColors.length * 4UL;
+        asset.sharedColorBuf = createVertexBuffer(device, queue, allColors.ptr, cbBytes);
+    }
+
+    asset.subMeshes = new SkinnedMesh[orderIdx.length];
+    asset.subMeshInfo = new Pod!SkinnedSubMeshInfo[orderIdx.length];
+    asset.subMeshCastsOwnShadow = new Pod!bool[orderIdx.length];
+    immutable bool useMergedShadow = mergedOpaqueCount >= 2 && opaqueShadowIndices > 0;
+    foreach (oi, gi; orderIdx) {
+        const g = &groups[gi];
+        auto view = SkinnedMesh.fromSharedView(
+            asset.sharedVertexBuf, vbBytes, asset.sharedIndexBuf, ibBytes, idxFmt,
+            subFirst[oi], subCount[oi], 0, cast(uint) totalVerts, g.bounds,
+            g.hasColors ? asset.sharedColorBuf : null, g.hasColors ? cbBytes : 0);
+        move(view, asset.subMeshes[oi]);
+        asset.subMeshInfo[oi].material = g.material;
+        asset.subMeshInfo[oi].bounds = g.bounds;
+        asset.subMeshInfo[oi].name = asset.names.intern(cpuSubMeshes[g.firstSource].meshName);
+        asset.subMeshCastsOwnShadow[oi] = useMergedShadow ? !g.mergedOpaque : true;
+    }
+    asset.hasMergedShadow = useMergedShadow;
+    if (useMergedShadow) {
+        auto sview = SkinnedMesh.fromSharedView(
+            asset.sharedVertexBuf, vbBytes, asset.sharedIndexBuf, ibBytes, idxFmt,
+            0, opaqueShadowIndices, 0, cast(uint) totalVerts, asset.bindBounds);
+        move(sview, asset.shadowMesh);
     }
 }
 
@@ -194,16 +356,7 @@ bool loadGltfSkinnedCharacter(ref GpuContext gpu, string path, ref const Skeleto
             }
         }
 
-        asset.subMeshes = new SkinnedMesh[cpu.subMeshes.length];
-        asset.subMeshInfo = new Pod!SkinnedSubMeshInfo[cpu.subMeshes.length];
-        foreach (i, ref sm; cpu.subMeshes) {
-            auto uploaded = SkinnedMesh.fromData(gpu, sm.vertices, sm.indices);
-            uploaded.setVertexColors(gpu, sm.colors);
-            move(uploaded, asset.subMeshes[i]);
-            asset.subMeshInfo[i].material = sm.material >= 0 ? cast(uint) sm.material : DEFAULT_MATERIAL;
-            asset.subMeshInfo[i].bounds = sm.localBounds;
-            asset.subMeshInfo[i].name = asset.names.intern(sm.meshName);
-        }
+        packSkinnedCharacterSubMeshes(gpu, cpu.subMeshes, asset);
 
         info("Loaded glTF skinned character: ", path, " (",
              asset.subMeshes.length, " sub-meshes, ", matCount, " materials, ",
@@ -223,10 +376,7 @@ void drawSkinnedCharacter(ref Scene3DTextured scene, ref SkinnedCharacterAsset a
                           Color4 tint = Color4.white,
                           float[4] custom = [1.0f, 0.0f, 0.0f, 0.0f],
                           DecalReceiver decals = DecalReceiver.init) nothrow @nogc {
-    foreach (i; 0 .. asset.subMeshes.length) {
-        scene.drawSkinned(asset.subMeshes[i], *asset.materialPtr(i), world, tint,
-                          palette, modelPoseSphere, custom, decals);
-    }
+    drawSkinnedCharacter(scene, asset, world, palette, modelPoseSphere, null, tint, custom, decals);
 }
 
 /// Overload deriving the pose bounding sphere from `asset.bindSphere` and `palette`.
@@ -235,10 +385,8 @@ void drawSkinnedCharacter(ref Scene3DTextured scene, ref SkinnedCharacterAsset a
                           Color4 tint = Color4.white,
                           float[4] custom = [1.0f, 0.0f, 0.0f, 0.0f],
                           DecalReceiver decals = DecalReceiver.init) nothrow @nogc {
-    foreach (i; 0 .. asset.subMeshes.length) {
-        scene.drawSkinned(asset.subMeshes[i], *asset.materialPtr(i), world, tint,
-                          palette, custom, decals);
-    }
+    immutable sphere = estimatePoseSphereFromPalette(asset.bindSphere, palette);
+    drawSkinnedCharacter(scene, asset, world, palette, sphere, null, tint, custom, decals);
 }
 
 /// Submit every sub-mesh of `asset` with optional per-sub-mesh material overrides.
@@ -250,12 +398,36 @@ void drawSkinnedCharacter(ref Scene3DTextured scene, ref SkinnedCharacterAsset a
                           Color4 tint = Color4.white,
                           float[4] custom = [1.0f, 0.0f, 0.0f, 0.0f],
                           DecalReceiver decals = DecalReceiver.init) nothrow @nogc @trusted {
+    if (asset.subMeshes.length == 0) return;
+    immutable uint palOffset = scene.pushSkinPalette(palette);
+    bool useMergedShadow = asset.hasMergedShadow && asset.shadowMesh.valid
+        && asset.subMeshCastsOwnShadow.length == asset.subMeshes.length
+        && asset.materials.length > 0;
+    if (useMergedShadow && subMeshMaterials.length > 0) {
+        foreach (i; 0 .. asset.subMeshes.length) {
+            if (i < subMeshMaterials.length && subMeshMaterials[i] !is null
+                    && !asset.subMeshCastsOwnShadow[i]) {
+                immutable rs = subMeshMaterials[i].renderState;
+                if (!rs.depthWrite || rs.alphaMask || rs.doubleSided) {
+                    useMergedShadow = false;
+                    break;
+                }
+            }
+        }
+    }
+    if (useMergedShadow) {
+        scene.drawSkinnedIndexed(asset.shadowMesh, asset.materials[asset.materials.length - 1],
+                                 world, tint, palOffset, modelPoseSphere, custom, decals,
+                                 DrawPassMask.shadow);
+    }
     foreach (i; 0 .. asset.subMeshes.length) {
         Material* mat = (i < subMeshMaterials.length && subMeshMaterials[i] !is null)
             ? cast(Material*) subMeshMaterials[i]
             : asset.materialPtr(i);
-        scene.drawSkinned(asset.subMeshes[i], *mat, world, tint,
-                          palette, modelPoseSphere, custom, decals);
+        immutable DrawPassMask mask = (useMergedShadow && !asset.subMeshCastsOwnShadow[i])
+            ? DrawPassMask.color : DrawPassMask.both;
+        scene.drawSkinnedIndexed(asset.subMeshes[i], *mat, world, tint, palOffset,
+                                 modelPoseSphere, custom, decals, mask);
     }
 }
 

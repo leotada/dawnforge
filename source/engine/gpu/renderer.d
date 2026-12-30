@@ -543,6 +543,7 @@ struct Renderer {
                 dst.mipLevel = 0;
                 immutable copySz = WGPUExtent3D(rtW, rtH, 1);
                 wgpuCommandEncoderCopyTextureToTexture(frame.encoder, &src, &dst, &copySz);
+                frame.hasFreshSnapshot = true;
             }
 
             if (opaqueDownPipe !is null && (parts & SNAPSHOT_MIPS_BIT)) {
@@ -583,6 +584,7 @@ struct Renderer {
                 wgpuRenderPassEncoderDraw(dPass, 3, 1, 0, 0);
                 wgpuRenderPassEncoderEnd(dPass);
                 wgpuRenderPassEncoderRelease(dPass);
+                frame.hasFreshDepthSnapshot = true;
             }
         }
     }
@@ -886,6 +888,8 @@ struct FrameContext {
     bool                   valid = false;
     bool                   postResolved = false;
     bool                   captureTargetActive = false;
+    package(engine) bool   hasFreshSnapshot = false;
+    package(engine) bool   hasFreshDepthSnapshot = false;
     /// Last `setViewport` rectangle, re-applied by `resumeScenePass`.
     private bool           hasViewport = false;
     private float[4]       viewportRect;

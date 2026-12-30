@@ -368,7 +368,10 @@ struct WaterRenderer {
         WGPUTextureView colorView;
         WGPUTextureView depthView;
         if (needSnapshot) {
-            renderer.snapshotOpaque(frame, SnapshotParts.colorAndDepth);
+            // Reuse the current frame's opaque color+depth snapshot when already captured
+            // (e.g. by the SSR pre-water snapshot); only copy when none exists yet this frame.
+            if (!frame.hasFreshSnapshot || !frame.hasFreshDepthSnapshot)
+                renderer.snapshotOpaque(frame, SnapshotParts.colorAndDepth);
             colorView = renderer.opaqueColorView();
             depthView = renderer.opaqueDepthView();
         } else {

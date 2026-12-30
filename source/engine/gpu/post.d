@@ -95,6 +95,15 @@ private struct CustomPostPass {
     }
 }
 
+private struct CachedTexBG {
+    WGPUTextureView view;
+    WGPUBindGroup bg;
+    void release() nothrow @nogc @trusted {
+        if (bg !is null) { wgpuBindGroupRelease(bg); bg = null; }
+        view = null;
+    }
+}
+
 /// Fullscreen post pipelines and transient bloom / LDR targets.
 struct PostProcessor {
     private WGPUDevice device;
@@ -110,6 +119,13 @@ struct PostProcessor {
     private WGPURenderPipeline tonemapPipe, fxaaPipe, fxaaLdrPipe, blitPipe;
 
     private TexRT[MAX_BLOOM_MIPS] bloomMips;
+    private CachedTexBG threshBGCache;
+    private CachedTexBG[MAX_BLOOM_MIPS] bloomSampleBGs;
+    private CachedTexBG fxaaBGCache, cmaaCopyBGCache;
+    private WGPUBindGroup tonemapBGCache;
+    private WGPUTextureView tmCacheScene, tmCacheBloom, tmCacheLut;
+    private WGPUBuffer tmCacheExp;
+    private bool tmCacheGraded;
     private bool ldrStorage; // `ldrRT` can be written by compute
     private TexRT ldrRT; // tonemap output when AA or sharpening is on
     private TexRT aaRT;  // AA output when sharpening follows
@@ -253,7 +269,17 @@ struct PostProcessor {
         ensureTonemapSurfacePipe();
     }
 
+    private void releaseCachedBGs() nothrow @nogc @trusted {
+        threshBGCache.release();
+        foreach (ref c; bloomSampleBGs) c.release();
+        fxaaBGCache.release();
+        cmaaCopyBGCache.release();
+        if (tonemapBGCache !is null) { wgpuBindGroupRelease(tonemapBGCache); tonemapBGCache = null; }
+        tmCacheScene = null; tmCacheBloom = null; tmCacheLut = null; tmCacheExp = null;
+    }
+
     private void releaseTargets() nothrow @nogc {
+        releaseCachedBGs();
         foreach (ref m; bloomMips) m.release();
         ldrRT.release();
         ldrStorage = false;
@@ -272,6 +298,7 @@ struct PostProcessor {
     /// Set the 3D color table, or remove it when `lut` is not valid.
     void setColorLut(scope ref const CubeLut lut) @trusted {
         import engine.meshopt.quantize : quantizeHalf;
+        releaseCachedBGs();
         releaseTexture(lutTex, lutView);
         if (!lut.valid || device is null) return;
         immutable n = lut.size;
@@ -803,27 +830,24 @@ struct PostProcessor {
                     0,
                 ];
                 updateBuffer(queue, thresholdUBO, params[]);
-                auto bg = makeUBOTexBG(threshBGL, thresholdUBO, 16, sceneHdrIn);
-                scope(exit) wgpuBindGroupRelease(bg);
-                drawPass(encoder, bloomMips[0].view, threshPipe, bg, true);
+                if (threshBGCache.bg is null || threshBGCache.view !is sceneHdrIn) {
+                    threshBGCache.release();
+                    threshBGCache.bg = makeUBOTexBG(threshBGL, thresholdUBO, 16, sceneHdrIn);
+                    threshBGCache.view = sceneHdrIn;
+                }
+                drawPass(encoder, bloomMips[0].view, threshPipe, threshBGCache.bg, true);
             }
             // First downsample: Karis (firefly suppression)
             if (activeLevels > 1) {
-                auto bg = makeSampleBG(sampleBGL, bloomMips[0].view);
-                scope(exit) wgpuBindGroupRelease(bg);
-                drawPass(encoder, bloomMips[1].view, downKarisPipe, bg, true);
+                drawPass(encoder, bloomMips[1].view, downKarisPipe, cachedBloomSampleBG(0), true);
             }
             // Further downsamples: box filter
             foreach (i; 1 .. activeLevels - 1) {
-                auto bg = makeSampleBG(sampleBGL, bloomMips[i].view);
-                scope(exit) wgpuBindGroupRelease(bg);
-                drawPass(encoder, bloomMips[i + 1].view, downPipe, bg, true);
+                drawPass(encoder, bloomMips[i + 1].view, downPipe, cachedBloomSampleBG(i), true);
             }
             // Upsample additive
             foreach_reverse (i; 0 .. activeLevels - 1) {
-                auto bg = makeSampleBG(sampleBGL, bloomMips[i + 1].view);
-                scope(exit) wgpuBindGroupRelease(bg);
-                drawPass(encoder, bloomMips[i].view, upAddPipe, bg, false);
+                drawPass(encoder, bloomMips[i].view, upAddPipe, cachedBloomSampleBG(i + 1), false);
             }
         } else if (bloomLevels > 0) {
             // Clear mip0 so tonemap samples black bloom
@@ -852,9 +876,7 @@ struct PostProcessor {
 
         auto bloomView = bloomLevels > 0 ? bloomMips[0].view : sceneHdrIn;
         if (graded) ensureGraded();
-        auto tmBG = graded ? makeGradedBG(sceneHdrIn, bloomView)
-            : makeTonemapBG(tonemapBGL, tonemapUBO, sceneHdrIn, bloomView);
-        scope(exit) wgpuBindGroupRelease(tmBG);
+        auto tmBG = cachedTonemapBG(graded, sceneHdrIn, bloomView);
 
         immutable uint nAfter = countActivePasses(PostStage.afterTonemap);
         WGPUTextureView ldrTarget = surfaceView;
@@ -902,8 +924,7 @@ struct PostProcessor {
                 case AaMode.fxaa:
                     if (aaToLdr && fxaaLdrPipe is null)
                         fxaaLdrPipe = makeFSPipeline(device, samplePL, fxaaSM, WGPUTextureFormat.rgba8Unorm, false);
-                    auto fxBG = makeSampleBG(sampleBGL, src);
-                    scope(exit) wgpuBindGroupRelease(fxBG);
+                    auto fxBG = cachedSampleBG(fxaaBGCache, src);
                     auto g = gpuScope!"gpu.post.fxaa"(encoder);
                     drawPass(encoder, dst, aaToLdr ? fxaaLdrPipe : fxaaPipe, fxBG, true);
                     break;
@@ -916,8 +937,7 @@ struct PostProcessor {
                 case AaMode.cmaa2:
                     aa.cmaa2(encoder, src, width, height, settings.cmaa2Threshold);
                     if (!sharpen) {
-                        auto blBG = makeSampleBG(sampleBGL, src);
-                        scope(exit) wgpuBindGroupRelease(blBG);
+                        auto blBG = cachedSampleBG(cmaaCopyBGCache, src);
                         auto gb = gpuScope!"gpu.post.cmaa2.copy"(encoder);
                         drawPass(encoder, target, blitPipe, blBG, true);
                     }
@@ -996,6 +1016,36 @@ struct PostProcessor {
         auto pass = wgpuCommandEncoderBeginRenderPass(encoder, &pd);
         wgpuRenderPassEncoderEnd(pass);
         wgpuRenderPassEncoderRelease(pass);
+    }
+
+    private WGPUBindGroup cachedSampleBG(ref CachedTexBG c, WGPUTextureView v) nothrow @nogc @trusted {
+        if (c.bg is null || c.view !is v) {
+            c.release();
+            c.bg = makeSampleBG(sampleBGL, v);
+            c.view = v;
+        }
+        return c.bg;
+    }
+
+    private WGPUBindGroup cachedBloomSampleBG(size_t i) nothrow @nogc @trusted {
+        return cachedSampleBG(bloomSampleBGs[i], bloomMips[i].view);
+    }
+
+    private WGPUBindGroup cachedTonemapBG(bool graded, WGPUTextureView scene, WGPUTextureView bloom) nothrow @nogc @trusted {
+        auto expBuf = graded ? (settings.autoExposure.enabled ? autoExposure.stateBuffer : unitExposure) : null;
+        auto lutV = graded ? (lutView !is null ? lutView : noLutView) : null;
+        if (tonemapBGCache is null || tmCacheGraded != graded || tmCacheScene !is scene
+                || tmCacheBloom !is bloom || tmCacheExp !is expBuf || tmCacheLut !is lutV) {
+            if (tonemapBGCache !is null) wgpuBindGroupRelease(tonemapBGCache);
+            tonemapBGCache = graded ? makeGradedBG(scene, bloom)
+                : makeTonemapBG(tonemapBGL, tonemapUBO, scene, bloom);
+            tmCacheGraded = graded;
+            tmCacheScene = scene;
+            tmCacheBloom = bloom;
+            tmCacheExp = expBuf;
+            tmCacheLut = lutV;
+        }
+        return tonemapBGCache;
     }
 
     private WGPUBindGroup makeUBOTexBG(WGPUBindGroupLayout layout, WGPUBuffer ubo, ulong uboSize,

@@ -31,10 +31,15 @@ struct SkinnedMesh {
     /// Optional vertex colors (RGBA8, linear), see `setVertexColors`.
     package(engine) WGPUBuffer colorBuffer;
     package(engine) uint indexCount;
+    package(engine) uint firstIndex = 0;
+    package(engine) int  baseVertex = 0;
     package(engine) uint vertexCount;
     package(engine) ulong vertexBufSize;
     package(engine) ulong indexBufSize;
+    package(engine) ulong colorBufSize;
     package(engine) WGPUIndexFormat indexFormat = WGPUIndexFormat.uint32;
+    /// False when vertex/index/color buffers are owned by a parent `SkinnedCharacterAsset` pool.
+    package(engine) bool ownsBuffers = true;
     /// Bind-pose object-space bounds computed from the vertex positions at upload.
     Aabb localBounds;
     /// Bind-pose bounding sphere (fallback when a caller omits a pose sphere).
@@ -55,6 +60,29 @@ struct SkinnedMesh {
         return uploadSkinned(gpu, verts, indices);
     }
 
+    /// Build a non-owning view into shared GPU vertex/index/color buffers owned by a parent asset.
+    static SkinnedMesh fromSharedView(WGPUBuffer vb, ulong vbBytes, WGPUBuffer ib, ulong ibBytes,
+                                      WGPUIndexFormat fmt, uint firstIdx, uint idxCount, int baseVert,
+                                      uint vertCount, Aabb bounds,
+                                      WGPUBuffer cb = null, ulong cbBytes = 0) nothrow @nogc {
+        SkinnedMesh m;
+        m.vertexBuffer = vb;
+        m.indexBuffer = ib;
+        m.colorBuffer = cb;
+        m.indexCount = idxCount;
+        m.firstIndex = firstIdx;
+        m.baseVertex = baseVert;
+        m.vertexCount = vertCount;
+        m.vertexBufSize = vbBytes;
+        m.indexBufSize = ibBytes;
+        m.colorBufSize = cbBytes;
+        m.indexFormat = fmt;
+        m.ownsBuffers = false;
+        m.localBounds = bounds;
+        m.localSphere = BoundingSphere.fromAabb(bounds);
+        return m;
+    }
+
     bool valid() const pure nothrow @nogc {
         return vertexBuffer !is null && indexBuffer !is null && indexCount > 0;
     }
@@ -70,22 +98,29 @@ struct SkinnedMesh {
             colorBuffer = createVertexBuffer(gpu.getDevice(), gpu.getQueue(), colors.ptr, colors.length * 4);
         else
             updateBuffer(gpu.getQueue(), colorBuffer, colors.ptr, colors.length * 4);
+        colorBufSize = colors.length * 4;
     }
 
     /// True when the mesh carries vertex colors.
     bool hasVertexColors() const pure nothrow @nogc { return colorBuffer !is null; }
 
     void destroy() nothrow @nogc {
-        destroyBuffer(colorBuffer);
+        if (ownsBuffers) {
+            destroyBuffer(colorBuffer);
+            destroyBuffer(vertexBuffer);
+            destroyBuffer(indexBuffer);
+        }
         colorBuffer = null;
-        destroyBuffer(vertexBuffer);
-        destroyBuffer(indexBuffer);
         vertexBuffer = null;
         indexBuffer = null;
         indexCount = 0;
+        firstIndex = 0;
+        baseVertex = 0;
         vertexCount = 0;
         vertexBufSize = 0;
         indexBufSize = 0;
+        colorBufSize = 0;
+        ownsBuffers = true;
     }
 }
 

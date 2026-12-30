@@ -67,6 +67,13 @@ import bindings.wgpu : WGPUBindGroup, WGPURenderPassEncoder;
 /// Opaque renderer drawn inside `Scene3DTextured.end` (see `addOpaqueHook`).
 alias OpaqueDrawHook = void delegate(ref FrameContext frame) nothrow @nogc;
 
+/// Which render passes a submitted skinned draw participates in.
+enum DrawPassMask : ubyte {
+    color  = 1,
+    shadow = 2,
+    both   = 3,
+}
+
 /// `drawMatrix` LOD argument: pick the level from the camera distance and the
 /// mesh's simplifier errors (LOD0 for meshes without a chain).
 enum ubyte LOD_AUTO = 0xFF;

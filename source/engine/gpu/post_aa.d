@@ -42,6 +42,13 @@ struct AaParams {
 private struct FsPass {
     WGPUShaderModule sm;
     WGPURenderPipeline[2] pipe;
+    WGPUTextureView cachedSrc;
+    WGPUBindGroup cachedBg;
+
+    void releaseBg() nothrow @nogc @trusted {
+        if (cachedBg !is null) { wgpuBindGroupRelease(cachedBg); cachedBg = null; }
+        cachedSrc = null;
+    }
 
     bool ensure(WGPUDevice device, WGPUPipelineLayout pl, string source, WGPUTextureFormat fmt, size_t slot)
     nothrow @nogc @trusted {
@@ -63,6 +70,7 @@ private struct FsPass {
     }
 
     void release() nothrow @nogc @trusted {
+        releaseBg();
         foreach (ref p; pipe)
             if (p !is null) { wgpuRenderPipelineRelease(p); p = null; }
         if (sm !is null) { wgpuShaderModuleRelease(sm); sm = null; }
@@ -170,6 +178,8 @@ struct PostAa {
 
     /// Drop everything sized after the target (resize).
     package(engine) void releaseTargets() nothrow @nogc {
+        fxaaHq.releaseBg();
+        cas.releaseBg();
         smaaPass.releaseTargets();
         cmaa2Pass.releaseTargets();
     }
@@ -179,15 +189,18 @@ struct PostAa {
         immutable fmt = toSurface ? surfaceFormat : WGPUTextureFormat.rgba8Unorm;
         immutable slot = toSurface ? 0 : 1;
         if (!pass.ensure(device, pl, source, fmt, slot)) fatal("Failed to create AA pipeline");
-        WGPUBindGroupEntry[3] e;
-        e[0].binding = 0; e[0].buffer = ubo; e[0].size = AaParams.sizeof;
-        e[1].binding = 1; e[1].sampler = sampler;
-        e[2].binding = 2; e[2].textureView = src;
-        WGPUBindGroupDescriptor d;
-        d.layout = bgl; d.entryCount = e.length; d.entries = e.ptr;
-        auto bg = wgpuDeviceCreateBindGroup(device, &d);
-        drawPass(encoder, dst, pass.pipe[slot], bg, true);
-        wgpuBindGroupRelease(bg);
+        if (pass.cachedBg is null || pass.cachedSrc !is src) {
+            pass.releaseBg();
+            WGPUBindGroupEntry[3] e;
+            e[0].binding = 0; e[0].buffer = ubo; e[0].size = AaParams.sizeof;
+            e[1].binding = 1; e[1].sampler = sampler;
+            e[2].binding = 2; e[2].textureView = src;
+            WGPUBindGroupDescriptor d;
+            d.layout = bgl; d.entryCount = e.length; d.entries = e.ptr;
+            pass.cachedBg = wgpuDeviceCreateBindGroup(device, &d);
+            pass.cachedSrc = src;
+        }
+        drawPass(encoder, dst, pass.pipe[slot], pass.cachedBg, true);
     }
 
     /// Hot reload. Takes ownership of `next` only when it returns true.

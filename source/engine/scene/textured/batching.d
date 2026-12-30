@@ -18,18 +18,25 @@ import engine.devtools.profiler : profileZone;
 
 package(engine.scene) Batch* findOrAdd(ref Scene3DState s, ref TexMesh mesh, ref Material material, ubyte lod) nothrow @nogc @trusted {
     auto b = findOrAddKey(s, cast(size_t) &mesh, cast(size_t) &material, lod);
-    if (b !is null && b.material is null) {
-        b.mesh = &mesh;
-        b.material = &material;
+    if (b !is null) {
+        if (b.material is null) {
+            b.mesh = &mesh;
+            b.material = &material;
+        }
+        b.drawMask |= DrawPassMask.both;
     }
     return b;
 }
 
-package(engine.scene) Batch* findOrAddSkinned(ref Scene3DState s, ref SkinnedMesh mesh, ref Material material) nothrow @nogc @trusted {
+package(engine.scene) Batch* findOrAddSkinned(ref Scene3DState s, ref SkinnedMesh mesh, ref Material material,
+                                              DrawPassMask mask = DrawPassMask.both) nothrow @nogc @trusted {
     auto b = findOrAddKey(s, cast(size_t) &mesh, cast(size_t) &material, SKINNED_BATCH_LOD);
-    if (b !is null && b.material is null) {
-        b.skinnedMesh = &mesh;
-        b.material = &material;
+    if (b !is null) {
+        if (b.material is null) {
+            b.skinnedMesh = &mesh;
+            b.material = &material;
+        }
+        b.drawMask |= mask;
     }
     return b;
 }
@@ -59,6 +66,7 @@ package(engine.scene) Batch* findOrAddKey(ref Scene3DState s, size_t meshKey, si
     b.instances.clear();
     b.uploaded = false;
     b.prepared = false;
+    b.drawMask = 0;
     s.batchMap.insert(meshKey, matKey, lod, s.batchCount);
     s.batchCount++;
     if (s.batchCount > s.batchPeak) s.batchPeak = s.batchCount;
