@@ -18,7 +18,6 @@ import engine.scene.camera : Camera;
 
 @safe:
 
-private immutable string kClusterCullCsWgsl = clusterCullCsShaderSource;
 
 enum uint CLUSTER_GRID_X = 16;
 enum uint CLUSTER_GRID_Y = 9;
@@ -269,7 +268,7 @@ struct ClusteredLightCuller {
             wgpuQueueWriteBuffer(queue, c.clusterIndicesBuf, 0, zeroIdx.ptr, zeroIdx.sizeof);
         }
 
-        c.csModule = createShaderModule(dev, kClusterCullCsWgsl, "clustered_cull_cs");
+        c.csModule = createShaderModule(dev, clusterCullCsShaderSource, "clustered_cull_cs");
         if (c.csModule is null) fatal("ClusteredLightCuller: compute shader compilation failed");
 
         enum cs = WGPUShaderStage.compute;

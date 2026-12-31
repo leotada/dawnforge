@@ -431,8 +431,7 @@ struct Renderer {
         pld.bindGroupLayouts     = &opaqueDownBGL;
         opaqueDownPL = wgpuDeviceCreatePipelineLayout(device, &pld);
 
-        static immutable string downSrc = bloomDownsampleShaderSource;
-        opaqueDownSM = createShaderModule(device, downSrc);
+        opaqueDownSM = createShaderModule(device, bloomDownsampleShaderSource);
         if (opaqueDownSM is null) fatal("Failed to compile post_bloom_down.wgsl for opaque pyramid");
 
         WGPUColorTargetState ct;
@@ -476,8 +475,7 @@ struct Renderer {
         pld.bindGroupLayouts = &depthCopyBGL;
         depthCopyPL = wgpuDeviceCreatePipelineLayout(device, &pld);
 
-        static immutable string depthCopySrc = depthCopyShaderSource;
-        depthCopySM = createShaderModule(device, depthCopySrc);
+        depthCopySM = createShaderModule(device, depthCopyShaderSource);
         if (depthCopySM is null) fatal("Failed to compile depth_copy.wgsl");
 
         WGPUFragmentState fs;

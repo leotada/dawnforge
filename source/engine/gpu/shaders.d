@@ -16,20 +16,55 @@ enum colored3dShaderSource = import("colored3d.wgsl");
 
 enum text2dShaderSource = import("text2d.wgsl");
 
-immutable string textured3dShaderSource = preprocessShader(import("textured3d_pbr.wgsl"), "textured3d_pbr.wgsl").code;
-immutable string textured3dTangentShaderSource = preprocessShader(import("textured3d_pbr.wgsl"), "textured3d_pbr.wgsl", ["MESH_TANGENT"]).code;
-immutable string textured3dSkinnedShaderSource = preprocessShader(import("textured3d_pbr.wgsl"), "textured3d_pbr.wgsl", ["MESH_TANGENT", "SKINNED"]).code;
+immutable string textured3dShaderSource;
+immutable string textured3dTangentShaderSource;
+immutable string textured3dSkinnedShaderSource;
 
 /// PBR shader variants with the custom-surface hook enabled. They still hold
 /// the splice markers; build the final source with `composeSurfaceShader`.
-enum textured3dSurfaceTemplate = preprocessShader(import("textured3d_pbr.wgsl"), "textured3d_pbr.wgsl", ["CUSTOM_SURFACE"]).code;
-enum textured3dSurfaceTangentTemplate = preprocessShader(import("textured3d_pbr.wgsl"), "textured3d_pbr.wgsl", ["CUSTOM_SURFACE", "MESH_TANGENT"]).code;
+immutable string textured3dSurfaceTemplate;
+immutable string textured3dSurfaceTangentTemplate;
 
 private enum SURFACE_CODE_MARKER = "//@@SURFACE_CODE@@";
 private enum DISPLACE_FN_MARKER = "//@@DISPLACE_FN@@";
 
-private immutable string kTextured3dSurfaceTemplate = textured3dSurfaceTemplate;
-private immutable string kTextured3dSurfaceTangentTemplate = textured3dSurfaceTangentTemplate;
+private string embedPreprocess(string src, string virtualPath, const(string)[] defines = null) {
+    return preprocessShader(src, virtualPath, defines, "", true).code;
+}
+
+shared static this() {
+    textured3dShaderSource = embedPreprocess(import("textured3d_pbr.wgsl"), "textured3d_pbr.wgsl");
+    textured3dTangentShaderSource = embedPreprocess(import("textured3d_pbr.wgsl"), "textured3d_pbr.wgsl", ["MESH_TANGENT"]);
+    textured3dSkinnedShaderSource = embedPreprocess(import("textured3d_pbr.wgsl"), "textured3d_pbr.wgsl", ["MESH_TANGENT", "SKINNED"]);
+    textured3dSurfaceTemplate = embedPreprocess(import("textured3d_pbr.wgsl"), "textured3d_pbr.wgsl", ["CUSTOM_SURFACE"]);
+    textured3dSurfaceTangentTemplate = embedPreprocess(import("textured3d_pbr.wgsl"), "textured3d_pbr.wgsl", ["CUSTOM_SURFACE", "MESH_TANGENT"]);
+
+    shadowDepthShaderSource = embedPreprocess(import("shadow_depth.wgsl"), "shadow_depth.wgsl");
+    shadowDepthMaskShaderSource = embedPreprocess(import("shadow_depth.wgsl"), "shadow_depth.wgsl", ["ALPHA_MASK"]);
+    shadowDepthSkinnedMaskShaderSource = embedPreprocess(import("shadow_depth.wgsl"), "shadow_depth.wgsl", ["ALPHA_MASK", "SKINNED"]);
+    shadowDepthSkinnedShaderSource = embedPreprocess(import("shadow_depth.wgsl"), "shadow_depth.wgsl", ["SKINNED"]);
+
+    bloomThresholdShaderSource = embedPreprocess(import("post_bloom_threshold.wgsl"), "post_bloom_threshold.wgsl");
+    bloomDownsampleKarisShaderSource = embedPreprocess(import("post_bloom_down_karis.wgsl"), "post_bloom_down_karis.wgsl");
+    bloomDownsampleShaderSource = embedPreprocess(import("post_bloom_down.wgsl"), "post_bloom_down.wgsl");
+    bloomUpsampleShaderSource = embedPreprocess(import("post_bloom_up.wgsl"), "post_bloom_up.wgsl");
+    tonemapShaderSource = embedPreprocess(import("post_tonemap.wgsl"), "post_tonemap.wgsl");
+    tonemapGradedShaderSource = embedPreprocess(import("post_tonemap.wgsl"), "post_tonemap.wgsl", ["GRADED"]);
+    fxaaShaderSource = embedPreprocess(import("post_fxaa.wgsl"), "post_fxaa.wgsl");
+    fxaaHqShaderSource = embedPreprocess(import("post_fxaa_hq.wgsl"), "post_fxaa_hq.wgsl");
+    volumetricShaderSource = embedPreprocess(import("volumetric.wgsl"), "volumetric.wgsl");
+    casShaderSource = embedPreprocess(import("post_cas.wgsl"), "post_cas.wgsl");
+    blitShaderSource = embedPreprocess(import("post_blit.wgsl"), "post_blit.wgsl");
+    skyShaderSource = embedPreprocess(import("sky.wgsl"), "sky.wgsl");
+    iblSkyCsShaderSource = embedPreprocess(import("ibl_sky_cs.wgsl"), "ibl_sky_cs.wgsl");
+    terrainPbrShaderSource = embedPreprocess(import("terrain_pbr.wgsl"), "terrain_pbr.wgsl");
+    terrainShadowShaderSource = embedPreprocess(import("terrain_shadow.wgsl"), "terrain_shadow.wgsl");
+    waterSurfaceShaderSource = embedPreprocess(import("water_surface.wgsl"), "water_surface.wgsl");
+    depthCopyShaderSource = embedPreprocess(import("depth_copy.wgsl"), "depth_copy.wgsl");
+    waterSimCsShaderSource = embedPreprocess(import("water_sim_cs.wgsl"), "water_sim_cs.wgsl");
+    staticCullCsShaderSource = embedPreprocess(import("static_cull_cs.wgsl"), "static_cull_cs.wgsl");
+    clusterCullCsShaderSource = embedPreprocess(import("clustered_cull_cs.wgsl"), "clustered_cull_cs.wgsl");
+}
 
 /// Enable the vertex-color lines (`//#VC`) of a composed PBR shader.
 string withVertexColor(scope const(char)[] code) {
@@ -72,7 +107,7 @@ DisplaceKind surfaceDisplaceKind(scope const(char)[] surfaceWgsl) pure {
 string composeSurfaceShader(scope const(char)[] surfaceWgsl, bool tangent = false) {
     import std.array : replace;
 
-    string code = tangent ? kTextured3dSurfaceTangentTemplate : kTextured3dSurfaceTemplate;
+    string code = tangent ? textured3dSurfaceTangentTemplate : textured3dSurfaceTemplate;
     final switch (surfaceDisplaceKind(surfaceWgsl)) {
         case DisplaceKind.none:
             enum body_ = "    return localPos;";
@@ -168,7 +203,7 @@ string composeSurfaceShadowTableShader(scope const(char)[] surfaceWgsl, bool tan
     // A hook reading the material or a texture keeps the per-material path.
     assert(!surfaceDisplaceBatchable(surf ~ "fn displaceEx(d: DisplaceIn) -> vec3<f32> { return d.localPos * mat.thinRadius; }"));
     assert(!surfaceDisplaceBatchable("fn displace(p: vec3<f32>, n: vec3<f32>) -> vec3<f32> { return p + textureSampleLevel(albedoMap, texSampler, vec2<f32>(0.0), 0.0).xyz; }"));
-    static assert(textured3dSurfaceTemplate.canFind(SURFACE_PARAMS_UNIFORM));
+    assert(textured3dSurfaceTemplate.canFind(SURFACE_PARAMS_UNIFORM));
     auto code = composeSurfaceShadowTableShader(surf ~ disp);
     assert(code.canFind("fn vs_shadow_table("));
     assert(code.canFind("var<private> surfaceParams: SurfaceParams;"));
@@ -185,11 +220,11 @@ private string displaceWrapper(string body_) pure {
 unittest {
     import std.algorithm.searching : canFind;
 
-    static assert(textured3dSurfaceTemplate.canFind(SURFACE_CODE_MARKER));
-    static assert(textured3dSurfaceTemplate.canFind(DISPLACE_FN_MARKER));
-    static assert(textured3dSurfaceTemplate.canFind("fn vs_shadow("));
-    static assert(!textured3dShaderSource.canFind("surfaceParams"));
-    static assert(!textured3dShaderSource.canFind("vs_shadow"));
+    assert(textured3dSurfaceTemplate.canFind(SURFACE_CODE_MARKER));
+    assert(textured3dSurfaceTemplate.canFind(DISPLACE_FN_MARKER));
+    assert(textured3dSurfaceTemplate.canFind("fn vs_shadow("));
+    assert(!textured3dShaderSource.canFind("surfaceParams"));
+    assert(!textured3dShaderSource.canFind("vs_shadow"));
 
     enum snippet = "fn surface(in: SurfaceIn, base: SurfaceOut) -> SurfaceOut { return base; }";
     auto plain = composeSurfaceShader(snippet);
@@ -217,11 +252,11 @@ unittest {
     assert(surfaceDisplaceKind(basicSrc ~ exSrc) == DisplaceKind.extended);
 }
 
-immutable string shadowDepthShaderSource = preprocessShader(import("shadow_depth.wgsl"), "shadow_depth.wgsl").code;
+immutable string shadowDepthShaderSource;
 /// Alpha-masked shadow casters (discard below the material cutoff).
-immutable string shadowDepthMaskShaderSource = preprocessShader(import("shadow_depth.wgsl"), "shadow_depth.wgsl", ["ALPHA_MASK"]).code;
-immutable string shadowDepthSkinnedMaskShaderSource = preprocessShader(import("shadow_depth.wgsl"), "shadow_depth.wgsl", ["ALPHA_MASK", "SKINNED"]).code;
-immutable string shadowDepthSkinnedShaderSource = preprocessShader(import("shadow_depth.wgsl"), "shadow_depth.wgsl", ["SKINNED"]).code;
+immutable string shadowDepthMaskShaderSource;
+immutable string shadowDepthSkinnedMaskShaderSource;
+immutable string shadowDepthSkinnedShaderSource;
 
 enum gizmoLineShaderSource = import("gizmo_line.wgsl");
 
@@ -229,49 +264,49 @@ enum ui2dShaderSource = import("ui2d.wgsl");
 
 enum sprite2dShaderSource = import("sprite2d.wgsl");
 
-immutable string bloomThresholdShaderSource = preprocessShader(import("post_bloom_threshold.wgsl"), "post_bloom_threshold.wgsl").code;
+immutable string bloomThresholdShaderSource;
 
-immutable string bloomDownsampleKarisShaderSource = preprocessShader(import("post_bloom_down_karis.wgsl"), "post_bloom_down_karis.wgsl").code;
+immutable string bloomDownsampleKarisShaderSource;
 
-immutable string bloomDownsampleShaderSource = preprocessShader(import("post_bloom_down.wgsl"), "post_bloom_down.wgsl").code;
+immutable string bloomDownsampleShaderSource;
 
-immutable string bloomUpsampleShaderSource = preprocessShader(import("post_bloom_up.wgsl"), "post_bloom_up.wgsl").code;
+immutable string bloomUpsampleShaderSource;
 
-immutable string tonemapShaderSource = preprocessShader(import("post_tonemap.wgsl"), "post_tonemap.wgsl").code;
+immutable string tonemapShaderSource;
 /// Tone map with auto exposure and the 3D color table.
-immutable string tonemapGradedShaderSource = preprocessShader(import("post_tonemap.wgsl"), "post_tonemap.wgsl", ["GRADED"]).code;
+immutable string tonemapGradedShaderSource;
 
 /// Auto exposure — `engine.gpu.auto_exposure.AutoExposurePass`.
 enum autoExposureShaderSource = import("auto_exposure.wgsl");
 
-immutable string fxaaShaderSource = preprocessShader(import("post_fxaa.wgsl"), "post_fxaa.wgsl").code;
+immutable string fxaaShaderSource;
 
-immutable string fxaaHqShaderSource = preprocessShader(import("post_fxaa_hq.wgsl"), "post_fxaa_hq.wgsl").code;
+immutable string fxaaHqShaderSource;
 /// Volumetric light — `engine.gpu.volumetric.VolumetricPass`.
-immutable string volumetricShaderSource = preprocessShader(import("volumetric.wgsl"), "volumetric.wgsl").code;
+immutable string volumetricShaderSource;
 /// SMAA 1x — `engine.gpu.post_smaa.SmaaPass`.
 immutable string smaaShaderSource = import("post_smaa.wgsl");
 /// CMAA2 — `engine.gpu.post_cmaa2.Cmaa2Pass`.
 immutable string cmaa2ShaderSource = import("post_cmaa2.wgsl");
-immutable string casShaderSource = preprocessShader(import("post_cas.wgsl"), "post_cas.wgsl").code;
+immutable string casShaderSource;
 
-immutable string blitShaderSource = preprocessShader(import("post_blit.wgsl"), "post_blit.wgsl").code;
+immutable string blitShaderSource;
 
 enum skinnedShaderSource = import("skinned.wgsl");
 
 /// Engine sky (fullscreen, far plane) — `engine.gpu.sky.SkyRenderer`.
-immutable string skyShaderSource = preprocessShader(import("sky.wgsl"), "sky.wgsl").code;
+immutable string skyShaderSource;
 /// Runtime HDR IBL compute passes — `engine.gpu.ibl_dynamic.DynamicIbl`.
-immutable string iblSkyCsShaderSource = preprocessShader(import("ibl_sky_cs.wgsl"), "ibl_sky_cs.wgsl").code;
+immutable string iblSkyCsShaderSource;
 /// Chunked terrain — `engine.terrain.renderer.TerrainRenderer`.
-immutable string terrainPbrShaderSource = preprocessShader(import("terrain_pbr.wgsl"), "terrain_pbr.wgsl").code;
-immutable string terrainShadowShaderSource = preprocessShader(import("terrain_shadow.wgsl"), "terrain_shadow.wgsl").code;
-immutable string waterSurfaceShaderSource = preprocessShader(import("water_surface.wgsl"), "water_surface.wgsl").code;
-immutable string depthCopyShaderSource = preprocessShader(import("depth_copy.wgsl"), "depth_copy.wgsl").code;
-immutable string waterSimCsShaderSource = preprocessShader(import("water_sim_cs.wgsl"), "water_sim_cs.wgsl").code;
+immutable string terrainPbrShaderSource;
+immutable string terrainShadowShaderSource;
+immutable string waterSurfaceShaderSource;
+immutable string depthCopyShaderSource;
+immutable string waterSimCsShaderSource;
 /// Clustered Forward compute light culling — `engine.gpu.clustered.ClusteredLightCuller`.
 /// Ground-truth ambient occlusion — `engine.gpu.gtao.GtaoPass`.
 immutable string gtaoShaderSource = import("gtao.wgsl");
 /// GPU culling of `StaticInstanceBuffer` — `engine.gpu.static_cull.StaticCuller`.
-immutable string staticCullCsShaderSource = preprocessShader(import("static_cull_cs.wgsl"), "static_cull_cs.wgsl").code;
-immutable string clusterCullCsShaderSource = preprocessShader(import("clustered_cull_cs.wgsl"), "clustered_cull_cs.wgsl").code;
+immutable string staticCullCsShaderSource;
+immutable string clusterCullCsShaderSource;

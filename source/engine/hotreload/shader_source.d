@@ -24,7 +24,8 @@ PreprocessedShader preprocessShader(
     string sourceCode,
     string currentVirtualPath = "",
     const(string)[] initialDefines = null,
-    string baseDir = "assets/shaders"
+    string baseDir = "assets/shaders",
+    bool embeddedOnly = false
 ) @trusted {
     PreprocessedShader result;
     result.success = true;
@@ -155,7 +156,7 @@ PreprocessedShader preprocessShader(
                     string includedContent = "";
                     bool loaded = false;
 
-                    if (__ctfe) {
+                    if (__ctfe || embeddedOnly) {
                         includedContent = getEmbeddedShaderSource(resolvedVirtual);
                         loaded = (includedContent.length > 0);
                     } else {

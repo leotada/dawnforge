@@ -47,9 +47,6 @@ import engine.math.vec    : Vec3;
 
 @safe:
 
-private immutable string kShadowDepthSkinnedWgsl = shadowDepthSkinnedShaderSource;
-private immutable string kShadowDepthMaskWgsl = shadowDepthMaskShaderSource;
-private immutable string kShadowDepthSkinnedMaskWgsl = shadowDepthSkinnedMaskShaderSource;
 
 /// Match `engine.scene.light.POINT_SHADOW_RESOLUTION`.
 enum uint DEFAULT_POINT_SHADOW_RESOLUTION = 512;
@@ -379,7 +376,7 @@ struct TexShadowPipeline {
         immutable idx = (vertexStride == 48 ? 2 : 0) + (doubleSided ? 1 : 0);
         if (maskPipes[idx] is null) {
             auto zc = profileZone!"shadow.create.pipeline"();
-            if (maskModule is null) maskModule = createShaderModule(device, kShadowDepthMaskWgsl, "shadow_depth_mask");
+            if (maskModule is null) maskModule = createShaderModule(device, shadowDepthMaskShaderSource, "shadow_depth_mask");
             WGPUVertexAttribute[3] attrs = [
                 { format: WGPUVertexFormat.float32x3, offset: 0,  shaderLocation: 0 },
                 { format: WGPUVertexFormat.float32x3, offset: 12, shaderLocation: 1 },
@@ -398,7 +395,7 @@ struct TexShadowPipeline {
         if (maskPipes[idx] is null) {
             auto zc = profileZone!"shadow.create.pipeline"();
             if (skinnedMaskModule is null)
-                skinnedMaskModule = createShaderModule(device, kShadowDepthSkinnedMaskWgsl, "shadow_depth_skinned_mask");
+                skinnedMaskModule = createShaderModule(device, shadowDepthSkinnedMaskShaderSource, "shadow_depth_skinned_mask");
             WGPUVertexAttribute[5] attrs = [
                 { format: WGPUVertexFormat.float32x3, offset: 0,  shaderLocation: 0 },
                 { format: WGPUVertexFormat.float32x3, offset: 12, shaderLocation: 1 },
@@ -534,7 +531,7 @@ TexShadowPipeline createTexShadowPipeline(WGPUDevice device, WGPUBindGroupLayout
     r.pipe48None = buildPipe(r.pipelineLayout, r.shaderModule, 48, vertexAttrs.ptr, 3, true);
 
     if (skinBindGroupLayout !is null) {
-        r.skinnedShaderModule = createShaderModule(device, kShadowDepthSkinnedWgsl, "shadow_depth_skinned");
+        r.skinnedShaderModule = createShaderModule(device, shadowDepthSkinnedShaderSource, "shadow_depth_skinned");
         if (r.skinnedShaderModule is null) fatal("Skinned shadow depth shader compile failed");
         WGPUBindGroupLayout[2] skinLayouts = [r.bindGroupLayout, skinBindGroupLayout];
         WGPUPipelineLayoutDescriptor splDesc;

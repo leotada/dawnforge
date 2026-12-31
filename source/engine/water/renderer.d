@@ -39,8 +39,6 @@ enum uint WATER_SIM_RES = 256;
 
 // Module-level immutables: using the CTFE-built shader `enum`s directly
 // inside a function crashes DMD 2.113's backend (stack overflow).
-private immutable string surfaceShaderSrc = waterSurfaceShaderSource;
-private immutable string simShaderSrc = waterSimCsShaderSource;
 
 /// Largest grid resolution (16-bit indices).
 enum uint MAX_WATER_GRID = 254;
@@ -152,8 +150,8 @@ struct WaterRenderer {
         r.surfacePipeLayout = createPipelineLayout3(r.device,
             scene.frameLayout(), r.surfaceLayout, scene.iblLayout());
         r.simPipeLayout = createPipelineLayout1(r.device, r.simLayout);
-        r.surfaceModule = createShaderModule(r.device, surfaceShaderSrc);
-        r.simModule = createShaderModule(r.device, simShaderSrc);
+        r.surfaceModule = createShaderModule(r.device, waterSurfaceShaderSource);
+        r.simModule = createShaderModule(r.device, waterSimCsShaderSource);
         if (r.surfaceModule is null || r.simModule is null) fatal("Water shader compile failed");
         r.surfacePipe = createSurfacePipeline(r.device, r.surfacePipeLayout, r.surfaceModule);
         pumpGpuHeartbeat();

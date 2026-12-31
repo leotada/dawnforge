@@ -11,10 +11,6 @@ import engine.water.gpu_data : WATER_DATA_SIZE;
 
 @safe:
 
-private immutable string kTextured3dWgsl = textured3dShaderSource;
-private immutable string kTextured3dTangentWgsl = textured3dTangentShaderSource;
-private immutable string kTextured3dSkinnedWgsl = textured3dSkinnedShaderSource;
-
 struct Pipeline3D {
     WGPURenderPipeline  pipeline;
     /// Primary layout: colored/cube = group0; textured = material group1.
@@ -508,7 +504,7 @@ enum SURFACE_PARAMS_SIZE = 64;
 Pipeline3D createTexturedPipeline3D(WGPUDevice device, WGPUTextureFormat surfaceFormat) @trusted {
     Pipeline3D result;
 
-    result.shaderModule = createShaderModule(device, kTextured3dWgsl);
+    result.shaderModule = createShaderModule(device, textured3dShaderSource);
     if (result.shaderModule is null) {
         fatal("Failed to create textured 3D shader module");
     }
@@ -686,7 +682,7 @@ Pipeline3D createTexturedPipeline3D(WGPUDevice device, WGPUTextureFormat surface
     if (result.pipeline is null) fatal("Failed to create textured 3D render pipeline");
     pumpGpuHeartbeat();
 
-    result.shaderModuleTangent = createShaderModule(device, kTextured3dTangentWgsl);
+    result.shaderModuleTangent = createShaderModule(device, textured3dTangentShaderSource);
     if (result.shaderModuleTangent is null) fatal("Failed to create textured 3D tangent shader module");
     result.pipelineTangent = createTexturedDrawPipeline(device, result.shaderModuleTangent, result.pipelineLayout, surfaceFormat, 48, true);
     if (result.pipelineTangent is null) fatal("Failed to create textured 3D tangent render pipeline");
@@ -714,7 +710,7 @@ Pipeline3D createTexturedPipeline3D(WGPUDevice device, WGPUTextureFormat surface
     splDesc.bindGroupLayouts = skinLayouts.ptr;
     result.skinnedPipelineLayout = wgpuDeviceCreatePipelineLayout(device, &splDesc);
 
-    result.shaderModuleSkinned = createShaderModule(device, kTextured3dSkinnedWgsl, "textured3d_skinned");
+    result.shaderModuleSkinned = createShaderModule(device, textured3dSkinnedShaderSource, "textured3d_skinned");
     if (result.shaderModuleSkinned is null)
         fatal("Failed to create textured 3D skinned shader module");
     result.pipelineSkinned = createSkinnedTexturedDrawPipeline(
