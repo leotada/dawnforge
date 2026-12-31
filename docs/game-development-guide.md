@@ -382,7 +382,7 @@ decals.spawn(hit.point, hit.normal, Vec2(2, 2), 1.0f, angle, layer);  // skid ma
     `normalBlend`, `coatRemoval`, `transmissionBlock`, `channels`, `uvScale`, `uvOffset`, `edgeFade`, `depthScale`,
     `cutout` and `group` ([table](graphics/decals.md#decalstyle)).
   - **Quotas:** `DecalSystem.create([1536, 512])` gives each kind of mark its own ring
-    (`DecalStyle.group = 1` for bullet holes): tire trails never overwrite them. Keep the total ≤ 2048.
+    (`DecalStyle.group = 1` for bullet holes): tire trails never overwrite them. Keep the total ≤ 4096.
   - **Patterns across decals:** `spawnAligned(pos, normal, forward, size, depth, layer, st)` with
     `st.uvScale` / `st.uvOffset` (the texture repeats) and `st.edgeFade = Vec2(0.08f, 0)` for segments that meet
     end to end.

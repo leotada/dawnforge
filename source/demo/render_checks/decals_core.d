@@ -135,6 +135,101 @@ bool checkDecals(ref App app) {
     ok &= checkDecalUvTransform(app);
     ok &= checkDecalTrail(app);
     ok &= checkDecalCutout(app);
+    ok &= checkDecalHighCount(app);
+    return ok;
+}
+
+/// Verifies decals past index 2048 (up to `MAX_VISIBLE_DECALS` = 4096, last mask word 127)
+/// render cleanly with no uninitialized `wgDecalMask` bits or stale entries.
+bool checkDecalHighCount(ref App app) {
+    import engine.graphics.decals : DecalRenderer, DecalStyle, DecalSystem, MAX_VISIBLE_DECALS;
+    import engine.math.vec : Vec2;
+    auto scene = Scene3DTextured.create(app.gpu, 16, false);
+    scope(exit) scene.destroy();
+    auto quad = TexMesh.quad(app.gpu);
+    scope(exit) quad.destroy();
+    auto sampler = Sampler.create(app.gpu, TextureFilter.linear, TextureWrap.repeat);
+    scope(exit) sampler.destroy();
+    auto white = Texture.solid(app.gpu, 255, 255, 255);
+    scope(exit) white.destroy();
+    app.renderer.postSettings() = neutralPost();
+    MaterialParams mp;
+    mp.baseColor = [0.5f, 0.5f, 0.5f];
+    mp.specularRoughness = 0.6f;
+    auto floorMat = Material.create(app.gpu, scene.materialLayout(), sampler, white, mp, null, null, null, null);
+    scope(exit) floorMat.destroy();
+
+    static immutable ubyte[16] redTex = [
+        255, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255,
+    ];
+    static immutable ubyte[16] greenTex = [
+        0, 255, 0, 255, 0, 255, 0, 255, 0, 255, 0, 255, 0, 255, 0, 255,
+    ];
+    static immutable ubyte[16] flatNrm = [
+        128, 128, 255, 255, 128, 128, 255, 255, 128, 128, 255, 255, 128, 128, 255, 255,
+    ];
+    const(ubyte)[][2] alb = [redTex[], greenTex[]];
+    const(ubyte)[][2] nrm = [flatNrm[], flatNrm[]];
+
+    enum uint CAP = MAX_VISIBLE_DECALS;
+    auto decals = DecalSystem.create(CAP);
+    auto dr = DecalRenderer.create(app.gpu, scene, alb[], nrm[], 2, CAP);
+    scope(exit) dr.destroy();
+    () @trusted { dr.attach(scene); }();
+
+    // Populate every word 0..127: fill indices 0..2046 near (-2.5, -3) and 2048..4093 near (+2.5, -3),
+    // place a clear marker at word 63 bit 31 (index 2047, green at x=-2.5), word 127 bit 30
+    // (index 4094, green at x=+2.5), and word 127 bit 31 (index 4095, red at the origin).
+    DecalStyle st;
+    st.edgeFade = Vec2(0.0f, 0.0f);
+    foreach (i; 0 .. CAP - 1) {
+        if (i == 2047) {
+            decals.spawn(Vec3(-2.5f, 0, 0), Vec3(0, 1, 0), Vec2(1.0f, 1.0f), 0.5f, 0.0f, 1, st);
+        } else if (i == CAP - 2) {
+            decals.spawn(Vec3(2.5f, 0, 0), Vec3(0, 1, 0), Vec2(1.0f, 1.0f), 0.5f, 0.0f, 1, st);
+        } else {
+            immutable bool upper = i >= 2048;
+            immutable uint local = upper ? i - 2048 : i;
+            immutable x = (upper ? 2.5f : -2.5f) + ((local % 32) - 15.5f) * 0.05f;
+            immutable z = -3.0f + ((local / 32) - 31.5f) * 0.02f;
+            decals.spawn(Vec3(x, 0, z), Vec3(0, 1, 0), Vec2(0.12f, 0.12f), 0.5f, 0.0f, 1, st);
+        }
+    }
+    decals.spawn(Vec3(0, 0, 0), Vec3(0, 1, 0), Vec2(1.4f, 1.4f), 0.5f, 0.0f, 0, st);
+
+    Camera cam = Camera.create(0.9f, WIN_W, WIN_H, 0.3f, 200.0f);
+    cam.up = Vec3(0, 0, -1);
+    cam.lookAt(Vec3(0, 12, 0), Vec3(0, 0, 0));
+
+    auto shot = capture(app, "decals_high_count", (ref FrameContext f) {
+        dr.update(decals, cam);
+        scene.begin(cam);
+        scene.draw(quad, floorMat, Vec3(0, 0, 0), Vec3(30, 1, 30));
+        scene.end(f);
+    });
+    immutable bool okCount = expect(dr.drawnCount() == CAP, "all MAX_VISIBLE_DECALS uploaded to GPU");
+    immutable int rCenter = rednessAt(shot, WIN_W / 2, WIN_H / 2);
+    immutable int rLeft = rednessAt(shot, WIN_W / 2 - 103, WIN_H / 2);
+    immutable int rRight = rednessAt(shot, WIN_W / 2 + 103, WIN_H / 2);
+    immutable int rEmpty = rednessAt(shot, 20, 20);
+    writefln("    high count (%s): left %s, center %s, right %s, empty corner %s",
+        dr.drawnCount(), rLeft, rCenter, rRight, rEmpty);
+    bool ok = okCount;
+    ok &= expect(rLeft < -60, "lower decal words (0..63) render");
+    ok &= expect(rRight < -60, "upper decal words (64..127) render");
+    ok &= expect(rCenter > 60, "decal at index MAX_VISIBLE_DECALS - 1 (word 127) renders on top");
+    ok &= expect(rEmpty > -10 && rEmpty < 10, "empty corner unaffected with full 4096-decal mask");
+
+    // Second pass after clearing: confirms no stale bits remain in `wgDecalMask`.
+    decals.clear();
+    auto cleared = capture(app, "decals_high_count_cleared", (ref FrameContext f) {
+        dr.update(decals, cam);
+        scene.begin(cam);
+        scene.draw(quad, floorMat, Vec3(0, 0, 0), Vec3(30, 1, 30));
+        scene.end(f);
+    });
+    immutable int rAfter = rednessAt(cleared, WIN_W / 2, WIN_H / 2);
+    ok &= expect(dr.drawnCount() == 0 && rAfter > -10 && rAfter < 10, "clearing leaves no stale decal bits");
     return ok;
 }
 
