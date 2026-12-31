@@ -67,8 +67,8 @@ var<workgroup> wgStoredPoints: u32;
 var<workgroup> wgStoredSpots: u32;
 var<workgroup> wgPoints: array<u32, 1024>;
 var<workgroup> wgSpots: array<u32, 256>;
-/// One bit per decal: keeps the output in decal order, which is age order.
-var<workgroup> wgDecalMask: array<atomic<u32>, 64>;
+/// One bit per decal: keeps the output in decal order, which is age order (`MAX_DECALS / 32`).
+var<workgroup> wgDecalMask: array<atomic<u32>, 128>;
 
 fn unprojectCorner(ndcXY: vec2<f32>, ndcZ: f32) -> vec3<f32> {
     let h = U.invProj * vec4<f32>(ndcXY, ndcZ, 1.0);
@@ -183,8 +183,8 @@ fn cs_cull(
     }
     let maxD = min(min(U.decalCount, arrayLength(&decalData)), MAX_DECALS);
     let decalWords = (maxD + 31u) / 32u;
-    if (lidx < decalWords) {
-        atomicStore(&wgDecalMask[lidx], 0u); // workgroup memory is not zeroed here
+    for (var w = lidx; w < decalWords; w += WORKGROUP_THREADS) {
+        atomicStore(&wgDecalMask[w], 0u); // workgroup memory is not zeroed here
     }
     workgroupBarrier();
 
