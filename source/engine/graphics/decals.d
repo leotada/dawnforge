@@ -69,7 +69,7 @@ struct DecalInstanceGpu {
 static assert(isPod!DecalInstanceGpu && DecalInstanceGpu.sizeof == DECAL_RECORD_SIZE);
 
 /// Decals one camera can show (`clustered_cull_cs.wgsl` `MAX_DECALS`).
-enum uint MAX_VISIBLE_DECALS = 2048;
+enum uint MAX_VISIBLE_DECALS = 4096;
 
 /// Optional spawn parameters.
 struct DecalStyle {

@@ -54,7 +54,7 @@ const WORKGROUP_THREADS: u32 = 64u;
 const MAX_POINTS_PER_WG: u32 = 1024u;
 const MAX_SPOTS_PER_WG: u32 = 256u;
 /// Bits of the decal mask (`engine.graphics.decals.MAX_VISIBLE_DECALS`).
-const MAX_DECALS: u32 = 2048u;
+const MAX_DECALS: u32 = 4096u;
 /// Decals shaded per cluster; the oldest are dropped.
 const MAX_DECALS_PER_CLUSTER: u32 = 256u;
 

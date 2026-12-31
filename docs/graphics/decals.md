@@ -56,7 +56,7 @@ never another group's, so driving through mud does not erase bullet holes.
 - `groupLiveCount(g)`, `clearGroup(g)`; `create(capacity)` is one group.
 - Records still go out in spawn order across groups (a newer decal covers an older one); `gather` merges the rings
   in O(decals × groups).
-- One camera shows at most `MAX_VISIBLE_DECALS` (2048) world decals, the newest. Keep the total capacity at or
+- One camera shows at most `MAX_VISIBLE_DECALS` (4096) world decals, the newest. Keep the total capacity at or
   under it and no group ever loses a decal to that limit.
 
 #### UV transform and edges
@@ -227,7 +227,7 @@ bullet holes (all channels) hit everything. A mask of 0 receives nothing.
 
 **Limits and cost:**
 
-- One camera shows up to 2048 decals (`MAX_VISIBLE_DECALS`, the newest) and one cluster up to 256 (the
+- One camera shows up to 4096 decals (`MAX_VISIBLE_DECALS`, the newest) and one cluster up to 256 (the
   newest). Far clusters are large, so thousands of overlapping marks reach that limit first.
 - The cost of a pixel grows with the decals in its cluster, and stops once newer decals cover it.
 - While a decal set is attached, receivers use a pipeline variant (constant `DECALS`), compiled on first
